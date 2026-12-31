@@ -832,7 +832,7 @@ function streetPanelExtrusion(a, c, lo, ta, tc, thickness, ends) {
 // Imported opening/item metadata/LODs, tier, viewing, showAnchors, the building's
 // editableLevel and global edit-mode object visibility also participate.
 // Keep the mutation guard alongside these inputs.
-function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan), looks, bakeSource, modelSource, hostFaces, bakedHouse = false } = {}) {
+function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = false, editableLevel = null, gutters = null, modelTier = tier, glowPartsByHost = hostedGlowPartsByHost(plan), looks, bakeSource, modelSource, hostFaces, bakedHouse = false, streetHouse = false } = {}) {
   const known = manifest(kit), refs = { ...plan.materials, ...b.materials };
   const materialKit = materialKitWithRefs(kit, refs, known);
   const roles = new Set(['floor', 'patio_concrete', 'base']);
@@ -890,6 +890,8 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
       {role:'roof', building:b, level:(b.levels || []).find(l => l.id === s.level), ref, parents:[s.material], kit}).ref)]);
   for (const s of b.roof?.sections || []) if (s.materials?.gutter)
     finishes.push(['roof-section-surface', s.id, 'gutter', resolved('gutter', s.materials.gutter)]);
+  for (const s of b.roof?.sections || []) if (s.materials?.siding)
+    finishes.push(['roof-section-surface', s.id, 'siding', resolved('siding', s.materials.siding)]);
   for (const item of [...(b.openings || []), ...porches, ...(b.stairs || []), ...(b.fixtures || []), ...(b.items || []).filter(i => i.rect)])
     for (const [kind, slot] of Object.entries(item.materials || {}))
       if (slot && kindRow(kind)) finishes.push(['item-surface', item.id, kind, resolved(kind, slot)]);
@@ -1032,6 +1034,7 @@ function buildingKeyParts(plan, b, kit, tier, { viewing = false, showAnchors = f
     editableLevel?.startsWith(b.id + ':') ? editableLevel : null, editorObjects && !!editableLevel];
   if (bakedHouse) fixedParts.push('baked-house-openings');
   if (plan.neighbourhoodType) fixedParts.push('neighbour-roof-contact');
+  if (streetHouse) fixedParts.push('street-house-roofs');
   if (plan.neighbourhoodType?.volume) fixedParts.push('neighbour-volume');
   const glowParts = [...(b.items || []).map(i => [i.id, hostedGlowParts(plan,{kind:'item',id:i.id,building:b.id},glowPartsByHost)])].filter(([,g])=>g.length);
   for (const opening of b.openings || []) {
@@ -1252,7 +1255,7 @@ export function* buildTwinSteps(plan, kit, tier, { previous = null, weatherSampl
     // Keep the neutral source and clone eligibility independent of display
     // detail so one atlas serves the editor, runner and every viewer.
     const generateNeutralSteps = function* () { return (yield* buildTwinSteps(withoutSurfaceMaterials(plan), {...kit,manifest:{}}, BAKE_SOURCE_TIER,
-        {viewing: !!opts.viewing, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', gutters: placement, weatherSampleSource: root})).root; };
+        {viewing: !!opts.viewing, bakeSource: true, sourceModels: tier === 'high' || tier === 'max', gutters: placement, weatherSampleSource: root, streetHouse: !!opts.streetHouse})).root; };
     const generateNeutral = () => { const steps=generateNeutralSteps(); let s; do { s=steps.next(); } while(!s.done); return s.value; };
     if ((tier === 'high' || tier === 'max') && !opts.editableLevel) makeCanonical = generateNeutral;
     makeBakeSource = () => makeCanonical && defaultBuildingFinishes(plan,kit) ? cloneBakeGeometry(root,owned) : generateNeutral();
@@ -1837,7 +1840,7 @@ function* generateModelSteps(...args) {
   } finally { if (!completed) { steps.return(); partial.discard(); } }
 }
 
-function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null, bakedHouse = false, sourceModels = true } = {}) {
+function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLevel = null, viewing = false, reuseMaterials = null, timing = null, gutters = null, modelTier = tier, openingWalls = null, openingChildren = null, gableSections = null, openingRoofContext = null, patch = null, onFireplaceModelLoaded = null, glowPartsByHost = hostedGlowPartsByHost(plan), pieceHostMeshes = null, exteriorBake = false, bakeSource = false, hostFaces = null, modelSource = false, looks = null, bakedHouse = false, sourceModels = true, streetHouse = false } = {}) {
   const openingTier = bakedHouse && tier === 'low' ? 'medium' : tier;
   const lookSet = modelTier === 'low' ? viewerLooks(looks, kit, tier, {viewing,bakeSource,modelSource,hostFaces}) : null;
   const tracedStreet = exteriorBake && plan.neighbourhoodType && !plan.neighbourhoodType.volume;
@@ -2773,7 +2776,10 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const length = Math.hypot(w.to[0] - w.from[0], w.to[1] - w.from[1]);
       const dx = (w.to[0] - w.from[0]) / length, dy = (w.to[1] - w.from[1]) / length;
       const polys = outlines.get(w.level) || [], mid = [(w.from[0] + w.to[0]) / 2, (w.from[1] + w.to[1]) / 2];
-      const sign = polys.length ? (polys.some(poly => contains(poly, [mid[0] + dy * 0.1, mid[1] - dx * 0.1])) ? -1 : 1)
+      // Only a saved street house names its outside faces: a wall between two
+      // rooms can still show one, or both, and the outline cannot tell.
+      const shown = w.outside_faces?.[0];
+      const sign = shown ? (shown === 'right' ? 1 : -1) : polys.length ? (polys.some(poly => contains(poly, [mid[0] + dy * 0.1, mid[1] - dx * 0.1])) ? -1 : 1)
         : Math.sign(dy * (mid[0] - center[0]) - dx * (mid[1] - center[1])) || 1;
       return { sign, outward: [sign * dy, -sign * dx] };
     };
@@ -3927,7 +3933,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         const direction = side === 'left' ? 1 : -1;
         const mid = [(w.from[0] + w.to[0]) / 2 - direction * dy * (w.thickness / 2 + 0.05),
           (w.from[1] + w.to[1]) / 2 + direction * dx * (w.thickness / 2 + 0.05)];
-        const outside = w.exterior && (side === 'right' ? sign > 0 : sign < 0);
+        const outside = w.exterior && (w.outside_faces?.length === 2 || (side === 'right' ? sign > 0 : sign < 0));
         const room = outside ? null : (b.rooms || []).find(r => r.level === w.level && r.state !== 'ghost' && contains(r.polygon, mid));
         const role = outside ? 'siding' : 'interior_wall';
         return {role, ref:surfaceRef(role, l, w.faces?.[side], {room, roomRole:'wall'})};
@@ -4125,6 +4131,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             : boxRect(u - .3, end - .3, u + .3, end + .3, first.elevation, section.plate - .65), mat('trim'));
         }
         const gableSiding = () => mat('siding', null, gableFinish);
+        // A floor or roof with its own siding wears it on its gable ends too.
+        const ownSiding = !tracedStreet && (section.materials?.siding || roofLevel(section)?.materials?.siding);
+        if (ownSiding) gableFinish = surfaceRef('siding', roofLevel(section), section.materials?.siding);
         const accentSiding = tracedStreet && surfaceRef('siding', roofLevel(section), section.materials?.siding || gableFinish);
         if (accentSiding?.accent || accentSiding?.part) gableFinish = accentSiding;
         const holes = (b.openings || []).filter(o => o.section === section.id && o.gable === (front ? 'front' : 'rear'));
@@ -4144,8 +4153,9 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
               .map(o => ({ ...o, u0: Math.max(o.u0, start) - start, u1: Math.min(o.u1, finish) - start }));
             wall(local.gableFull, point(start), point(finish), section.plate, .5, u => top(u + start), holes, true,
               null, true, {...(sharedRake ? {bakePart:'gable-skin',gableRake:section} : {}),
-                ...(accentSiding?.accent || accentSiding?.part ? {wallMaterial:gableSiding()} : {})});
-            wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true);
+                ...(ownSiding || accentSiding?.accent || accentSiding?.part ? {wallMaterial:gableSiding()} : {})});
+            wall(local.gableCut, point(start), point(finish), section.plate, .5, u => Math.min(8, top(u + start)), holes.filter(o => o.v1 <= 8), true,
+              ...(ownSiding ? [null, true, {wallMaterial:gableSiding()}] : []));
           }
           const base = [];
           for (let i = 0; i < endPositions.length; i += 9) {
@@ -4153,7 +4163,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
             if ([2, 5, 8].every(j => triangle[j] <= section.plate + 1e-5)) base.push(...triangle);
           }
           if (base.length) for (const group of [local.gableFull, local.gableCut]) {
-            const skin = mesh(group, roofGeometry(base), accentSiding?.accent || accentSiding?.part ? gableSiding() : mat('siding'));
+            const skin = mesh(group, roofGeometry(base), ownSiding || accentSiding?.accent || accentSiding?.part ? gableSiding() : mat('siding'));
             if (sharedRake) skin.userData.bakePart = 'gable-skin';
           }
         } else {
@@ -4826,12 +4836,15 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
         }
         return runs;
       };
+      // Street workspaces use the same eave/storey rule as their street bake.
+      // Household roofs retain their existing step geometry.
       const rawSteps = supported ? [] : stepFaces(sections, { section: index, exclude, wallCover,
         skirtRuns: skirtRunsAt, visible: roofLayers, rakeContacts: rakeClipFaces, endOffset,
-        storey: tracedStreet ? i => roofLevel(sections[i])?.id : null });
+        storey: tracedStreet || streetHouse ? i => roofLevel(sections[i])?.id : null });
       const steps = dormerParents ? clipTrianglesAboveSections(rawSteps, dormerParents) : rawSteps;
       if (steps.length) {
-        const step = mesh(roofGroup, roofGeometry(steps, !!tracedStreet), mat('siding'));
+        const step = mesh(roofGroup, roofGeometry(steps, !!tracedStreet),
+          tracedStreet ? mat('siding') : mat('siding', roofLevel(section), section.materials?.siding));
         if (tracedStreet) step.userData.bakePart = 'roof-step';
       }
       // Clip standing seams to each face triangle, running down its gradient.
@@ -5789,7 +5802,7 @@ function* generateTwinSteps(plan, kit, tier, { showAnchors = false, editableLeve
       const sign = row.side[1] === '0' ? -1 : 1;
       const isRake = rakeSides(plainSection).includes(row.side);
       const endFill = section.gable_ends?.[row.side];
-      const isClosed = !!(endFill && isRake && !(tracedStreet && endFill === 'open'));
+      const isClosed = !!(endFill && isRake && !((tracedStreet || streetHouse) && endFill === 'open'));
       const framePoint = (u, face, height, fill = false) => {
         const offset = face - line;
         if (fill) {

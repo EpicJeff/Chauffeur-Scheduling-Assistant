@@ -25,7 +25,7 @@ globalThis.trackTwin=t=>{
  return t;
 };
 registerHooks({resolve(spec,ctx,next){
- if(spec==='../twin_generator.js'&&ctx.parentURL.endsWith('/neighbourhood/bake.js'))return {url:'data:text/javascript,'+encodeURIComponent(`export * from '${file('static/twin/twin_generator.js')}';import {buildTwin as build} from '${file('static/twin/twin_generator.js')}';export function buildTwin(...args){return globalThis.trackTwin(build(...args));}`),shortCircuit:true};
+ if(spec==='../twin_generator.js'&&ctx.parentURL.endsWith('/neighbourhood/bake.js'))return {url:'data:text/javascript,'+encodeURIComponent(`export * from '${file('static/twin/twin_generator.js')}';import {buildTwin as build,buildTwinSteps as steps} from '${file('static/twin/twin_generator.js')}';export function buildTwin(...args){return globalThis.trackTwin(build(...args));}export function* buildTwinSteps(...args){let complete=false;try{const twin=yield* steps(...args);complete=true;return globalThis.trackTwin(twin);}finally{if(!complete)globalThis.partialTwinClosed=true;}}`),shortCircuit:true};
  return next(spec,ctx);
 }});
 const {bakeType,extractExterior,SLOTS}=await import(file('static/twin/neighbourhood/bake.js'));
@@ -572,6 +572,22 @@ for(const [style,{records}]of Object.entries(input.fixtures))for(const tier of [
 }
 const signal=AbortSignal.abort();await assert.rejects(bakeType(p,kit,'low',{signal}),e=>e.name==='AbortError');
 globalThis.abortAfterReady=new AbortController();await assert.rejects(bakeType(p,kit,'low',{signal:abortAfterReady.signal}),e=>e.name==='AbortError');checkReleased();delete globalThis.abortAfterReady;
+const slicedReference=await bakeType(p,kit,'high');checkReleased();
+let pauses=0;
+const sliced=await bakeType(p,kit,'high',{pause:async()=>{pauses++;await new Promise(r=>setTimeout(r,0));}});checkReleased();
+assert.ok(pauses>0,'the real generator pauses inside its steps');
+assert.deepEqual(Object.keys(sliced.source),Object.keys(slicedReference.source));
+for(const key of Object.keys(slicedReference.source)){
+ for(const name of ['position','normal','uv'])assert.deepEqual(sliced.source[key].attributes[name].array,slicedReference.source[key].attributes[name].array,'sliced '+name);
+ assert.deepEqual(sliced.source[key].index.array,slicedReference.source[key].index.array,'sliced indices');
+}
+release(slicedReference);release(sliced);
+const midBuild=new AbortController();globalThis.partialTwinClosed=false;
+await assert.rejects(bakeType(p,kit,'high',{signal:midBuild.signal,pause:async()=>{midBuild.abort();}}),e=>e.name==='AbortError');
+assert.equal(globalThis.partialTwinClosed,true,'cancelling a pause closes the real unfinished generator');
+globalThis.abortAfterReady=new AbortController();
+await assert.rejects(bakeType(p,kit,'low',{signal:abortAfterReady.signal,pause:async()=>new Promise(r=>setTimeout(r,0))}),e=>e.name==='AbortError');
+checkReleased();delete globalThis.abortAfterReady;
 let jobs=0;globalThis.Worker=class{constructor(){jobs++;throw Error('no LOD worker needed');}};
 const noWorker=await bakeType(p,kit,'low');checkReleased();assert.equal(jobs,0);quality(noWorker,'worker-free source');release(noWorker);delete globalThis.Worker;
 const garage=structuredClone(types[0]);garage.own=true;

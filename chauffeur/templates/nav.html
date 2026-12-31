@@ -197,10 +197,11 @@
    Errands, Rhythms and every other admin page were refused with no way to
    sign in. A wall panel (`?panel=true`) or a kiosk (`?kiosk=true`) is a
    place, not a person: no gate, it pairs as a device instead. #}
-{% if not _full_nav and _qp.get('panel') != 'true' %}
+{% if not street_house_id and not _full_nav and _qp.get('panel') != 'true' %}
 {% include 'components/admin_gate.html' %}
 {% endif %}
-<nav>
+{% if street_house_id %}{% set street_wrapper_only = true %}{% include 'components/admin_gate.html' %}{% endif %}
+{% if not street_house_id %}<nav>
 <div id="top-nav-bar" class="bg-gray-900 border-b border-gray-800 sticky top-0 z-[60] w-full">
     <div class="px-4 mx-auto sm:px-6 lg:px-8">
         <div class="flex items-center justify-between h-16">
@@ -612,7 +613,7 @@
    page as nav's. #}
 {% include 'components/card_timers.html' %}
 <script src="{{ _up }}{{ 'static/house_return.js'|ver }}" data-house-home="{{ 'true' if house_home_on() else 'false' }}"></script>
-<script>
+{% endif %}<script>
     // One identity for this page: a house parent visit, the admin session,
     // or the PWA member only on pages without an admin gate.
     window.chfPersonToken = function () {
@@ -735,6 +736,7 @@
     };
 
     document.addEventListener('DOMContentLoaded', () => {
+        if (window.chfNavPassive) return;
         const urlParams = new URLSearchParams(window.location.search);
         const isKiosk = urlParams.get('kiosk') === 'true';
         const isPanel = urlParams.get('panel') === 'true';

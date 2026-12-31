@@ -1,3 +1,4 @@
+import { base } from '../twin_library.js';
 import * as THREE from 'three';
 import {PARTS, MATERIAL_CHOICES, cleanPicks, tintable} from './colours.js';
 import {KIT_MATERIALS} from './types.js';
@@ -27,7 +28,18 @@ export function mountHouseCard(view, {api, canEdit}) {
   const undo = button('Undo', () => {endColour(); if (!history.length) return; apply(history.pop());}, actions);
   const automatic = button('Back to automatic', () => step(null), actions);
   const retry = button('Try again', () => {if (selected) {selected.error = ''; selected.warned=false; void save(selected); update();}}, actions); retry.hidden = true;
-  panel.append(header, body, status, actions); document.body.append(panel);
+  const editPlan=button('Edit this plan',async()=>{
+    if(!selected||!allowed())return;
+    endColour();const record=selected,planId=record.owner.houseLook(record.id)?.planId;
+    if(!planId)return;editPlan.disabled=true;
+    try{
+      do {await save(record);if(record.running)await record.running;} while(record.dirty&&!record.error&&valid(record)&&allowed());
+      if(record.error||record.dirty||!valid(record)||!allowed()||selected!==record)return;
+      window.location.href=base()+'house/street/'+encodeURIComponent(planId)+'/house/editor';
+    }finally{editPlan.disabled=false;}
+  },actions);
+  const editNote=element('p','Changes every house that uses this plan.');
+  panel.append(header, body, status, actions, editNote); document.body.append(panel);
   let stopped = false, selected = null, history = [], colourStep = null, frame = null, pending = null, outline = null, returnFocus = null, updateTimer = null, warnedMapChange = null;
   const allowed = () => !stopped && (typeof canEdit === 'function' ? canEdit() : canEdit);
   const mapStamp = owner => owner.data?.stamp ?? null;
@@ -120,12 +132,13 @@ export function mountHouseCard(view, {api, canEdit}) {
     for (const [part, row] of rows) {
       row.input.value = look.colours[part] || '#ffffff';
       const material = KIT_MATERIALS[look.materials[part]] || look.materials[part];
-      const untinted = ['wall','roof'].includes(part) && !tintable(material);
+      const untinted = ['wall','roof'].includes(part) && !tintable(material) && !look.painted?.includes(part);
       row.input.hidden = untinted; row.note.hidden = !untinted;
       row.note.textContent = `${/brick/.test(material) ? 'Brick' : part === 'roof' ? (MATERIAL_NAMES[look.materials[part]] || 'This roof') : 'Stone'} keeps its own colour.`;
       row.clear.hidden = untinted || !Object.hasOwn(picks?.colours || {},part);
       if (row.select) row.select.value = picks?.materials[part] || '';
     }
+    editPlan.hidden=editNote.hidden=!allowed()||!look.planId;
     undo.disabled = !history.length; automatic.disabled = !picks;
     retry.hidden = !selected.error;
     selected.updating = !!selected.updating && selected.owner.houseUpdating(selected.id);

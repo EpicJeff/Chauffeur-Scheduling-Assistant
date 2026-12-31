@@ -100,12 +100,13 @@ for(const partial of [true,false]){
 const kitIds=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits;
 assert.deepEqual(kitIds.filter(id=>!JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length).sort(),['georgian_brick','minimal_traditional','pueblo','spanish_revival']);
 const kitCount=kitIds.length,templateCount=kitIds.reduce((n,id)=>n+(JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length||0),0);
-const previousFetch=globalThis.fetch;let kitGets=0;
-globalThis.fetch=async url=>{kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
+const previousFetch=globalThis.fetch;let kitGets=0,copyGets=0;
+globalThis.fetch=async url=>{if(String(url).endsWith('/api/house/twin/street-houses')){copyGets++;return {ok:true,json:async()=>({copies:[]})};}kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
 try{
  const [a,b]=await Promise.all([loadKits(),loadKits()]);assert.equal(a,b);assert.equal(a.kits.size,kitCount);
  assert.equal([...a.templates.values()].reduce((n,ts)=>n+ts.length,0),templateCount);
  await loadKits();assert.equal(kitGets,kitCount+templateCount+1,'view and drawer share one index and catalogue load');
+ assert.equal(copyGets,1,'the saved houses are read once');
 }finally{globalThis.fetch=previousFetch;}
 const {woodsShares,woodsText}=await import(file('static/twin/neighbourhood/drawer.js'));
 assert.equal(Object.values(woodsShares({oak:1,ash:1,aspen:1,pine:1,brush:2})).reduce((a,b)=>a+b),100);
@@ -207,6 +208,38 @@ for(const outcome of ['save succeeds','save fails']){
  click(node('woods-edit'));click(node('woods-save'));assert.equal(puts.length,2);
  gets[1]({woods_mix:W('oak')});puts[1](server);for(let i=0;i<3;i++)await turn();assert.equal(gets.length,3,'second save keeps replay pending');
  gets[2]({...server,mix:[]});for(let i=0;i<3;i++)await turn();assert.equal(gets.length,4);gets[3]({mix:[]});await turn();d.stop();
+}
+{
+ window.chfBase='/ingress/test/';
+ const calls=[];const plans=[
+  {id:'cape_cod_a',style:['cape'],frontage_ft:30,depth_ft:41.800000000000004,edited:true,working:true},
+  {id:'cape_cod_b',style:['cape'],frontage_ft:32,depth_ft:40,edited:false,working:true},
+  {id:'cape_cod_c',style:['cape'],frontage_ft:34,depth_ft:38,edited:true,working:false},
+ ];
+ const d=mountNeighbourhoodDrawer({}, {kitsLoader:async()=>({kits:new Map([['cape',{name:'Cape Cod',templates:['cape_cod_a','cape_cod_b','cape_cod_c']}]]),problems:[]}),api:async(path,init)=>{calls.push([path,init]);return {ok:true,status:200,json:async()=>plans};}});
+ assert.equal(calls.length,0);click(node('plans-open'));await turn();await turn();
+ assert.equal(calls[0][0],'api/house/street-houses');
+ const cards=[...node('plans-list').children];
+ assert.match(cards[0].textContent,/Edited by you, with unsaved changes/);
+ assert.match(cards[1].textContent,/Unsaved changes/);
+ assert.doesNotMatch(cards[1].textContent,/Edited by you/);
+ assert.match(cards[2].textContent,/Edited by you/);
+ assert.doesNotMatch(cards[2].textContent,/unsaved/i);
+ assert.match(node('plans-list').textContent,/30 by 42 ft/);
+ assert.equal(node('plans-list').querySelector('a').href,'/ingress/test/house/street/cape_cod_a/house/editor');
+ window.promptConfirm=async()=>false;click(node('plans-list').querySelector('button'));await turn();assert.equal(calls.length,1);
+ window.promptConfirm=async()=>true;click(node('plans-list').querySelector('button'));await turn();await turn();assert.equal(calls[1][1].method,'DELETE');
+ d.stop();
+}
+{
+ const pending=[];let fail=false;
+ const d=mountNeighbourhoodDrawer({}, {kitsLoader:async()=>({kits:new Map([['cape',{name:'Cape Cod'}]]),problems:[]}),api:async()=>new Promise(resolve=>pending.push(data=>resolve({ok:!fail,status:fail?500:200,json:async()=>data})))});
+ click(node('plans-open'));assert.equal(pending.length,1);
+ fail=true;pending.shift()({});await turn();await turn();assert.equal(node('plans-retry').hidden,false);
+ fail=false;click(node('plans-retry'));pending.shift()([{id:'cape_cod_a',style:['cape'],frontage_ft:30,depth_ft:42}]);await turn();await turn();
+ assert.equal(node('plans-list').querySelector('button'),null,'plain plan has no reset');
+ click(node('plans-open'));click(node('plans-open'));const late=pending.shift();
+ d.stop();const before=node('plans-list').textContent;late([]);await turn();await turn();assert.equal(node('plans-list').textContent,before,'stop rejects late answer');
 }
 console.log('PASS neighbourhood drawer');
 """

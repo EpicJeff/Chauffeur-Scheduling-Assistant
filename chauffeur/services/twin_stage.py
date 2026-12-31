@@ -39,7 +39,7 @@ def default_stage(plan):
 
 def read(plan=None, round_id=None):
     global _DEFAULT_CACHE
-    cache_key = ((os.path.abspath(twin_store.DATA_DIR), twin_store.generation(), twin_store.read_epoch(), round_id)
+    cache_key = ((str(twin_store.state_root().resolve()), twin_store.generation(), twin_store.read_epoch(), round_id)
                  if round_id is not None else None)
     if plan is None and cache_key is not None and _DEFAULT_CACHE and _DEFAULT_CACHE[0] == cache_key:
         cached = _DEFAULT_CACHE[1]
@@ -50,6 +50,9 @@ def read(plan=None, round_id=None):
         if cache_key is not None:
             _DEFAULT_CACHE = (cache_key, {'centre': list(result['centre']), 'radius': result['radius'],
                                           'default_radius': result['default_radius']})
+    from services.twin_street_houses import workspace
+    if workspace.get():
+        return {**result, 'mirror_still_hz': 10, 'probe_cloud_s': 30}
     hz = storage.get_app_state(MIRROR_KEY)
     result['mirror_still_hz'] = hz if type(hz) in (int, float) and hz in MIRROR_CHOICES else 10
     seconds = storage.get_app_state(PROBE_CLOUD_KEY)

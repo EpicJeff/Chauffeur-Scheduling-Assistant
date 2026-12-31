@@ -1,7 +1,7 @@
 import { base } from '../twin_library.js';
 import { refreshState } from './contract.js';
 import { readStyle } from './style_read.js';
-import { loadKits, kitThumbnail } from './kits.js';
+import { loadKits, kitThumbnail, planThumbnail } from './kits.js';
 import { withDraft } from '../draft_mode.js';
 
 export function mixText(mix,kits) {
@@ -65,6 +65,50 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   let pendingNotice=false,noticeReads=0,domainReads=0,latestNoticeRequest=0;
   let kits=new Map(),kitsPromise=null,editing=null;
   const listen=(node,event,fn)=>node?.addEventListener(event,fn,{signal:events.signal});
+  const pn=id=>document.getElementById('twin-neighbourhood-plans-'+id);
+  let plansOpen=false,pv=0,plans=[],deleting=false;
+  const planName=p=>p.name||p.id.replaceAll('_',' ').replace(/\b\w/g,c=>c.toUpperCase());
+  async function planRead(path='',init){
+    const r=await api('api/house/street-houses'+path,init);
+    if(r.status===401||r.status===403){allowed=false;controls();return null;}
+    if(!r.ok)throw Error(init?'Could not use the original. Try again.':'Could not read house plans.');
+    return r.json();
+  }
+  function renderPlans(){
+    pn('list').replaceChildren();
+    for(const p of plans.filter(p=>p.style.includes(pn('style').value))){
+      const card=document.createElement('section');
+      const image=document.createElement('img');image.src=p.thumbnail||planThumbnail(p.id);image.alt='';image.loading='lazy';image.width=128;image.height=96;
+      image.addEventListener('error',()=>image.hidden=true,{once:true});card.append(image);
+      for(const text of [planName(p),`${Math.round(p.frontage_ft)} by ${Math.round(p.depth_ft)} ft`,p.edited&&p.working?'Edited by you, with unsaved changes':p.working?'Unsaved changes':p.edited?'Edited by you':'']){const line=document.createElement('p');line.textContent=text;card.append(line);}
+      const link=document.createElement('a');link.textContent='Edit in the editor';link.href=base()+'house/street/'+encodeURIComponent(p.id)+'/house/editor';card.append(link);
+      if(p.edited){const b=document.createElement('button');b.type='button';b.textContent='Use the original';b.disabled=deleting;
+        b.addEventListener('click',async()=>{
+          if(stopped||!allowed||deleting)return;
+          if(!await window.promptConfirm('Use the original '+planName(p)+'?', 'Your version and any unsaved changes to it are removed from every house on the street that uses it. This cannot be undone.', 'Use the original', 'Keep mine')||stopped||!allowed||deleting)return;
+          deleting=true;++pv;renderPlans();
+          try{await planRead('/'+encodeURIComponent(p.id),{method:'DELETE'});if(!stopped&&allowed){setText(pn('status'),'The original is now used.');await reloadPlans(true);}}
+          catch(e){if(!stopped&&allowed)setText(pn('status'),e.message);}
+          finally{deleting=false;if(!stopped&&allowed)renderPlans();}
+        });card.append(b);}
+      pn('list').append(card);
+    }
+  }
+  async function reloadPlans(keep=false){
+    if(!section||stopped||!allowed||!plansOpen)return;const request=++pv;
+    if(!keep)setText(pn('status'),'Loading house plans…');pn('retry').hidden=true;
+    try{
+      const [data]=await Promise.all([planRead(),ensureKits()]);
+      if(stopped||!allowed||request!==pv)return;
+      if(!Array.isArray(data))throw Error('Could not read house plans.');plans=data;
+      const chooser=pn('style'),before=chooser.value;chooser.replaceChildren();
+      for(const [id,kit] of kits)if(plans.some(p=>p.style.includes(id))){const o=document.createElement('option');o.value=id;o.textContent=kit.name;chooser.append(o);}
+      const ids=[...chooser.children].map(o=>o.value);chooser.value=ids.includes(before)?before:(styleData?.mix||[]).map(r=>r.kit).find(id=>ids.includes(id))||ids[0]||'';
+      renderPlans();if(!keep)setText(pn('status'),plans.length?'':'No house plans are available.');
+    }catch(e){if(!stopped&&allowed&&request===pv){setText(pn('status'),e.message);pn('retry').hidden=false;}}
+  }
+  listen(pn('open'),'click',()=>{if(!section||stopped||!allowed)return;plansOpen=!plansOpen;pn('body').hidden=!plansOpen;pn('open').setAttribute('aria-expanded',String(plansOpen));if(plansOpen)reloadPlans();else ++pv;});
+  listen(pn('style'),'change',renderPlans);listen(pn('retry'),'click',()=>reloadPlans());
   function controls() {
     if(actions)actions.hidden=!allowed;
     for(const node of [refresh])if(node)node.disabled=busy||styleCapturing||fetching||!allowed;
@@ -252,7 +296,7 @@ export function mountNeighbourhoodDrawer(view,{api=(path,init)=>fetch(base()+pat
   listen(document,'chf-twin-update',()=>{
     if(fetching)reload();
     const drawer=section?.closest('[data-settings-for][data-open]');
-    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length)readNotice();
+    if(allowed&&drawer&&!section.closest('[hidden]')&&section.getClientRects().length){readNotice();if(plansOpen&&!deleting)reloadPlans(plans.length>0);}
   });
   listen(document,'twinneighbourhoodchange',()=>{if(view.neighbourhood?.data&&mountedWoodsCurrent())handWoods=view.neighbourhood.data.woods_mix??null;controls();});
   controls();return {reload,applyStyle,setStyleBusy,stop(){stopped=true;++version;++styleVersion;clearTimeout(poll);clearTimeout(stylePoll);events.abort();}};

@@ -69,12 +69,31 @@ await test('a light house goes through the shared batches, mirrored and lit',()=
   const wall=batches.meshes.find(m=>m.userData.slot==='cladding');assert.equal(wall.userData.triangles,8,'both sidings share one batch');
   assert.equal(batches.meshes.find(m=>m.userData.slot==='glass').userData.triangles,4);batches.dispose();
 });
+await test('both fixed axes keep light geometry and reject nonzero stretch',()=>{
+ const data=L.decodeLight(L.encodeLight(house())),t=type([0,0]);
+ t.template={fixed_axes:['x','y'],elastic:{x:[],y:[]}};
+ const baked=L.lightBake(t,data);
+ near([...Object.values(baked.source)[0].attributes.position.array],house().meshes[0].position,.0011);
+ baked.dispose();t.spec.delta=[1,0];assert.throws(()=>L.lightBake(t,data),/fixed/);
+});
 await test('loading checks the id and retries nothing it was handed',async()=>{
   const bytes=L.encodeLight(house());let asked='';
   assert.equal((await L.loadLight('demo_a',async url=>{asked=String(url);return bytes.buffer;})).id,'demo_a');
   assert.ok(asked.endsWith('/static/twin/neighbourhood/light/demo_a.bin'),asked);
   await assert.rejects(L.loadLight('demo_b',async()=>bytes),/holds demo_a/);
   await assert.rejects(L.loadLight('../x',async()=>bytes),/Invalid/);
+});
+await test('the browser builder imports without a Node hash and stops before allocating',async()=>{
+  registerHooks({resolve(spec,ctx,next){
+    if(spec==='node:crypto'&&ctx.parentURL.includes('light_builder.js'))throw Error('Node crypto in browser builder');
+    return next(spec,ctx);
+  }});
+  const builder=await import(file('static/twin/neighbourhood/light_builder.js'));
+  assert.deepEqual(Object.keys(builder),['buildLightHouse']);
+  const abort=new AbortController();abort.abort();let progress=0,pauses=0;
+  await assert.rejects(builder.buildLightHouse({}, {}, {hash:'caller-header',signal:abort.signal,
+    pause:async()=>pauses++,onProgress:()=>progress++}),{name:'AbortError'});
+  assert.equal(progress,0);assert.equal(pauses,0);
 });
 console.log(failed?failed+' FAILED':'light houses ok');process.exitCode=failed?1:0;
 """

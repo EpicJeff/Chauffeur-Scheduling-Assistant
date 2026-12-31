@@ -415,6 +415,14 @@
     #twin-neighbourhood-settings #twin-neighbourhood-mix-rows label { flex:1; min-width:0; display:flex; align-items:center; gap:6px; }
     #twin-neighbourhood-settings #twin-neighbourhood-mix-rows label > span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
     #twin-neighbourhood-settings #twin-neighbourhood-mix-rows input { flex:none; width:4.5em; padding:6px 8px; }
+    #twin-neighbourhood-plans-list section { display:grid; grid-template-columns:auto minmax(0,1fr); align-content:start; align-items:start; padding:12px 0; border-bottom:1px solid var(--twinBorder); overflow-wrap:anywhere; }
+    #twin-neighbourhood-plans-list section > * { grid-column:2; min-width:0; margin:0; }
+    #twin-neighbourhood-plans-list p { padding-bottom:4px; }
+    #twin-neighbourhood-plans-list p:empty { display:none; }
+    #twin-neighbourhood-plans-list section > img { grid-column:1; grid-row:1 / span 6; margin-right:12px; object-fit:cover; border-radius:6px; }
+    #twin-neighbourhood-plans-list img[hidden] { display:none; }
+    #twin-neighbourhood-plans-list a { display:block; min-height:44px; box-sizing:border-box; margin-top:4px; padding:10px 12px; border:1px solid var(--twinBorder); border-radius:8px; background:var(--twinGlassStrong); color:var(--twinText); text-align:center; }
+    #twin-neighbourhood-plans-list button { margin-top:8px; }
     #twin-neighbourhood-settings :focus-visible { outline:2px solid var(--twinText); outline-offset:2px; }
     /* The page's own text is dark; labels and headings here sit on the dark drawer. */
     [data-settings-for=twin] label, [data-settings-for=twin] h4 { color:var(--twinText); }
@@ -554,6 +562,14 @@
             <button id="twin-neighbourhood-woods-save" type="button">Save</button>
             <button id="twin-neighbourhood-woods-cancel" type="button">Cancel</button>
             <button id="twin-neighbourhood-woods-automatic" type="button">Use automatic</button>
+          </div>
+          <h4>House plans</h4>
+          <button id="twin-neighbourhood-plans-open" type="button" aria-expanded="false">House plans</button>
+          <div id="twin-neighbourhood-plans-body" hidden>
+            <label>Style <select id="twin-neighbourhood-plans-style"></select></label>
+            <p id="twin-neighbourhood-plans-status" role="status" aria-live="polite"></p>
+            <button id="twin-neighbourhood-plans-retry" type="button" hidden>Try again</button>
+            <div id="twin-neighbourhood-plans-list"></div>
           </div>
           <button id="twin-neighbourhood-refresh" type="button">Refresh map</button>
           <button id="twin-neighbourhood-restyle" type="button" disabled>Re-read style</button>

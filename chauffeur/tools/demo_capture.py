@@ -106,7 +106,7 @@ OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card', 'twin-plant-costs')
 OPT_IN_SHOTS += ('twin-sound',)
 OPT_IN_SHOTS += ('twin-neighbourhood-yards', 'twin-neighbourhood', 'twin-neighbourhood-mix', 'twin-neighbourhood-woods')
-OPT_IN_SHOTS += ('twin-neighbourhood-birds', 'twin-neighbourhood-house-card')
+OPT_IN_SHOTS += ('twin-neighbourhood-plans', 'twin-neighbourhood-birds', 'twin-neighbourhood-house-card')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -127,6 +127,7 @@ OPT_IN_SHOTS += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lig
 PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
 YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
 OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
+OPT_IN_SHOTS += ('twin-street-editor',)
 OPT_IN_SHOTS += ('twin-cooked-viewer',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
@@ -194,6 +195,7 @@ SURFACE_LABELS = dict(zip(ALL_SHOTS, ('brief', 'plan', 'board', 'twin', 'editor'
                                       'study unit', 'study unit covers', 'study practice test',
                                       'library model pieces', 'lamp models', 'water drive properties', 'garage entity card', 'flat ceiling switch', 'path widths',
                                       'porch corner handles', 'porch stair card and handles', 'stairwell ceiling choice', 'porch beams and gable ends')))
+SURFACE_LABELS['twin-street-editor'] = 'street house editor'
 SURFACE_LABELS.update({name: 'path widths' for name in PATH_WIDTH_STILLS})
 SURFACE_LABELS.update({'study-test-eve': 'test check briefing', 'study-test-eve-school': 'parent School test check'})
 SURFACE_LABELS.update({'study-standards': 'class standards card', 'study-standards-unit': 'unit standards and source tag'})
@@ -349,6 +351,7 @@ SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood-yards'] = 'Invented street foundation shrubs and front trees on shared cards'
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
+SURFACE_LABELS['twin-neighbourhood-plans'] = 'House plans in parent neighbourhood settings'
 SURFACE_LABELS['twin-neighbourhood-house-card'] = 'Street house colour and material card on an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-birds'] = 'Real-size birds circling and perched over an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-woods'] = 'Neighbourhood woods editor, invented shares'
@@ -518,6 +521,9 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   const twin = !!(view?.ready && view.plan?.buildings?.some(b => b.id === 'synth-house')
     && view.stats().triangles > 0 && seen('canvas'));
   let ready = false;
+  if (shot === 'twin-street-editor') ready = path.endsWith('/house/street/cape_cod_a/house/editor')
+    && view?.ready && window.__editor?.ready && view.plan?.buildings?.length === 1
+    && seen('#street-save') && seen('#street-back') && seen('canvas');
   if (shot === 'twin-cooked-viewer') ready = path.endsWith('/house/twin') && !!window.__cooked?.readyState && seen('#twin-cooked-controls');
   if (shot === 'twin-bake-runner') {
     ready = path.endsWith('/house/twin/bake-runner') && seen('#runner-status')
@@ -1611,7 +1617,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated += ('config-bake-runner', 'config-argyle-look', 'argyle-dressing-phone')
         isolated += ('twin-render-quality', 'twin-panel-test', 'twin-cooked-viewer')
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
-        isolated += ('twin-bake-runner',)
+        isolated += ('twin-bake-runner', 'twin-street-editor')
         isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-appliance-models', 'twin-kitchen-appliance-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
         isolated += ('twin-bed-mix', 'library-mixes', 'twin-bed-card')
         isolated += ('twin-plant-costs',)
@@ -4807,6 +4813,10 @@ def _capture_pages(served, data, token, out, shots):
                     fake.states['light.demo_moonbeam']['state'] = prev_moonbeam
         if 'twin-tv-glow' in shots:
             _capture_tv_glow(served, data, token, out, desktop.context.browser)
+        if 'twin-street-editor' in shots:
+            setup_page(desktop)
+            goto_surface(desktop, 'twin-street-editor', 'house/street/cape_cod_a/house/editor?tier=high&test=1')
+            save(desktop, 'twin-street-editor', True)
         if 'twin-editor-light-preview' in shots:
             _capture_editor_light_preview(served, data, token, out, desktop.context.browser)
         if 'twin-mowing-coverage' in shots:
@@ -5149,6 +5159,21 @@ def _capture_pages(served, data, token, out, shots):
                 mix_page.locator('#twin-neighbourhood-mix-rows input').first.wait_for()
                 mix_page.locator('#twin-neighbourhood-settings').scroll_into_view_if_needed()
                 save(mix_page,'twin-neighbourhood-mix',True)
+        if 'twin-neighbourhood-plans' in shots:
+            from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo, neighbourhood_plans_demo
+            with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
+                    reduced_motion='reduce', service_workers='block') as plans_context:
+                plans_page = plans_context.new_page()
+                plans_page.route('**/api/house/twin/neighbourhood', lambda route: route.fulfill(json=neighbourhood_demo()))
+                plans_page.route('**/api/house/twin/neighbourhood/style', lambda route: route.fulfill(json=neighbourhood_mix_demo()))
+                plans_page.route('**/api/house/street-houses', lambda route: route.fulfill(json=neighbourhood_plans_demo()))
+                setup_page(plans_page, 'family')
+                goto_surface(plans_page, 'twin-neighbourhood-plans', 'house/twin?tier=low&test=1&neighbourhood=1')
+                plans_page.evaluate("() => window.chfOpenSettings('twin','twin-neighbourhood-settings')")
+                plans_page.locator('#twin-neighbourhood-plans-open').click()
+                plans_page.locator('#twin-neighbourhood-plans-list a').first.wait_for()
+                plans_page.locator('#twin-neighbourhood-plans-body').scroll_into_view_if_needed()
+                save(plans_page, 'twin-neighbourhood-plans', True)
         if 'twin-neighbourhood-woods' in shots:
             from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo, neighbourhood_woods_demo
             pattern = '**/api/house/twin/neighbourhood'
@@ -5401,6 +5426,9 @@ def _run_worker(out, shots, now, guard):
         if 'twin-tv-glow' in shots:
             from tools.demo_seed import seed_tv_glow
             seed_tv_glow()
+        if 'twin-street-editor' in shots:
+            from tools.demo_seed import seed_street_editor
+            seed_street_editor()
         if 'twin-editor-light-preview' in shots:
             from tools.demo_seed import seed_editor_light_preview
             seed_editor_light_preview()

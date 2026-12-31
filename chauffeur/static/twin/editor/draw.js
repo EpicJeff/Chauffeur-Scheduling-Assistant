@@ -463,7 +463,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   }
   for (const name of drawingTools) {
     el(`rail-${name}`).disabled = false;
-    el(`rail-${name}`).addEventListener('click', () => choose(name).catch(report), { signal });
+    el(`rail-${name}`).addEventListener('click', () => { if (!el(`rail-${name}`).closest('[inert]')) choose(name).catch(report); }, { signal });
   }
   el('draw-cancel').addEventListener('click', () => { cancel(); cancelOtherDrawing?.(); }, { signal });
   el('rail-delete').disabled = false;
@@ -511,6 +511,7 @@ export function createDraw({ view, tools, getPlan, op, gesture, canEdit, signal,
   }, { capture: true, signal });
   signal.addEventListener('abort', () => { closePresetPicker(); release(); }, { once: true });
   return {
+    active: () => !!tool,
     cancel, floorChanged: cancel,
     pointerDown(event) {
       if (!tool || !canEdit()) return false;

@@ -143,7 +143,7 @@
     </div>
 </div>
 
-<!-- Chat Help Modal -->
+{% if not dialogs_only %}<!-- Chat Help Modal -->
 <div id="chat-help-modal" class="hidden fixed inset-0 bg-black bg-opacity-70 z-[110] items-center justify-center p-4" onclick="if(event.target === this) closeChatHelpModal()">
     <div class="bg-gray-900 rounded-2xl shadow-2xl max-w-7xl w-full border border-gray-700 flex flex-col max-h-[92vh]">
         <div class="p-4 border-b border-gray-800 flex justify-between items-center bg-gray-800/50 rounded-t-2xl shrink-0">
@@ -1665,6 +1665,7 @@ function closeChatHelpModal() {
         initChatStream();
     }
     
+</script>{% endif %}<script>
     // --- Global Confirm Modal ---
     let pendingCCConfirmCallback = null;
     

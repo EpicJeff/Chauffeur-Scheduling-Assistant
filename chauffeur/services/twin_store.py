@@ -76,6 +76,9 @@ _LOCK = _StoreLock()
 
 
 def notify_change():
+    from services.twin_street_houses import workspace
+    if workspace.get():
+        return
     if _LOCK._is_owned():
         _CHANGES.pending = True
     else:
@@ -111,9 +114,17 @@ class StaleGeneration(ValueError):
 
 
 def _state(settings=None):
-    if settings is None:
-        settings = storage.get_settings()
-    row = deepcopy(settings.get('house_twin') or {})
+    from services.twin_street_houses import workspace, workspace_dir
+    if workspace.get():
+        try:
+            row = json.loads((workspace_dir() / 'state.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            row = {}
+        row['published'] = row['published_key'] = None
+    else:
+        if settings is None:
+            settings = storage.get_settings()
+        row = deepcopy(settings.get('house_twin') or {})
     row.setdefault('current', None)
     row.setdefault('published', None)
     row.setdefault('published_key', None)
@@ -126,6 +137,12 @@ def _state(settings=None):
 
 
 def _save(row):
+    from services.twin_street_houses import workspace, workspace_dir
+    if workspace.get():
+        row['published'] = row['published_key'] = None
+        atomic_json(workspace_dir() / 'state.json', row)
+        _invalidate_reads()
+        return
     before = storage.get_settings().get('house_twin') or {}
     storage.patch_settings({'house_twin': row})
     _invalidate_reads()
@@ -170,7 +187,7 @@ def current_is_normalized() -> bool:
 
 def _read_key(row):
     # DATA_DIR also isolates test stores / switched data roots with reused ids.
-    return (os.path.abspath(DATA_DIR), row['generation'], row['current'])
+    return (str(state_root().resolve()), row['generation'], row['current'])
 
 
 def _place(row):
@@ -192,11 +209,13 @@ def _place(row):
 
 
 def _place_state():
+    from services.twin_street_houses import workspace
     row = _state()
     migrated = 'place' not in row
     _place(row)
     followed = _follow_drawing_rows(row)
-    if _clear_plot_read(row) or migrated or followed:
+    cleared = _clear_plot_read(row)
+    if not workspace.get() and (cleared or migrated or followed):
         _save(row)
     return row
 
@@ -487,7 +506,10 @@ def set_lot(lot: dict) -> None:
 
 
 def generation() -> int:
+    from services.twin_street_houses import workspace
     with _LOCK:
+        if workspace.get():
+            return _state()['generation']
         return (storage.get_settings().get('house_twin') or {}).get('generation', 0)
 
 
@@ -578,7 +600,7 @@ def save_perf(body: dict) -> dict:
 def _read_round(row, round_id):
     if type(round_id) is not int or not any(r['id'] == round_id for r in row['rounds']):
         raise KeyError(round_id)
-    with open(os.path.join(DATA_DIR, 'rounds', f'{round_id}.json'), encoding='utf-8') as file:
+    with open(rounds_root() / f'{round_id}.json', encoding='utf-8') as file:
         plan = json.load(file)
     if plan.get('schema') == twin_model.SCHEMA:
         from services.twin_awning_migration import migrate_awnings
@@ -614,13 +636,14 @@ def current_model(*, settings=None) -> dict | None:
 
 def _current_model_ref(*, settings=None):
     """Internal cached model; caller holds _LOCK and must not mutate it."""
-    global _READ_KEY, _READ_MODEL, _READ_PLAN
+    global _READ_KEY, _READ_MODEL, _READ_PLAN, _READ_NORMALIZED
     row = _state(settings)
     key = _read_key(row)
     if key != _READ_KEY:
         _READ_MODEL = _read_round(row, row['current']) if row['current'] is not None else None
         _READ_PLAN = None
         _READ_KEY = key
+        _READ_NORMALIZED = False
     return _READ_MODEL
 
 
@@ -644,6 +667,9 @@ def current_id() -> int | None:
 def published_id() -> int | None:
     """Lazily preserve the upgrade's displayed house, through the normal save path."""
     from services import twin_bakes
+    from services.twin_street_houses import workspace
+    if workspace.get():
+        return None
     with _LOCK:
         row = _state()
         if row['published'] is None or not any(r['id'] == row['published'] for r in row['rounds']):
@@ -665,7 +691,7 @@ def _published_model_ref():
     global _PUBLISHED_READ_KEY, _PUBLISHED_READ_MODEL, _PUBLISHED_READ_PLAN
     round_id = published_id()
     row = _state()
-    key = (os.path.abspath(DATA_DIR), row['generation'], round_id)
+    key = (str(state_root().resolve()), row['generation'], round_id)
     if key != _PUBLISHED_READ_KEY:
         if round_id == row['current']:
             _PUBLISHED_READ_MODEL = _current_model_ref()
@@ -714,7 +740,7 @@ def published_bake_key() -> str | None:
                 modified = root.stat().st_mtime_ns
             except OSError:
                 modified = None
-            memo = (os.path.abspath(DATA_DIR), row['generation'], row['published'], _READ_EPOCH, modified)
+            memo = (str(state_root().resolve()), row['generation'], row['published'], _READ_EPOCH, modified)
             if memo == _PUBLISHED_KEY_MISS:
                 return None
             key = twin_bakes.key_for_round(row['published'])
@@ -748,7 +774,7 @@ def draft_matches_published() -> bool:
         round_id = published_id()
         row = _state()
         draft_id = row['current']
-        memo = (_READ_EPOCH, round_id, draft_id)
+        memo = (str(state_root().resolve()), _READ_EPOCH, round_id, draft_id)
         if memo == _DRAFT_MATCH_KEY:
             return _DRAFT_MATCH
         if round_id == draft_id:
@@ -810,8 +836,17 @@ def atomic_json(target, value):
             temporary.unlink(missing_ok=True)
 
 
+def state_root():
+    from services.twin_street_houses import workspace, workspace_dir
+    return workspace_dir() if workspace.get() else Path(DATA_DIR)
+
+
+def rounds_root():
+    return state_root() / 'rounds'
+
+
 def round_state_path(round_id):
-    return Path(DATA_DIR) / 'rounds' / f'{round_id}.state.json'
+    return rounds_root() / f'{round_id}.state.json'
 
 
 def _prune_history(row):
@@ -835,7 +870,7 @@ def _prune_history(row):
 
 def _delete_round_files(dropped):
     for record in dropped:
-        for path in (Path(DATA_DIR) / 'rounds' / f'{record["id"]}.json', round_state_path(record['id'])):
+        for path in (rounds_root() / f'{record["id"]}.json', round_state_path(record['id'])):
             try:
                 path.unlink(missing_ok=True)
             except OSError:
@@ -845,7 +880,7 @@ def _delete_round_files(dropped):
 def _save_with_fixes(row, changes=()):
     """Roll back the appended bytes if the settings mutation refuses publication."""
     rows = [*row['fixes'], *changes]
-    path = Path(DATA_DIR) / 'fixes.jsonl'
+    path = state_root() / 'fixes.jsonl'
     offset = path.stat().st_size if path.exists() else 0
     existed = path.exists()
     try:
@@ -885,7 +920,7 @@ def director_round_count(run):
 def _append_round(row, plan, kind, note='', cost=None, run=None, base=None, changes=(), step=None, partial=False,
                   *, restored_from=None, normalized=False, raw_building_edit=()):
     """Called with _LOCK held; file, pointer and fixes form one mutation."""
-    round_id = max((r['id'] for r in row['rounds']), default=0) + 1
+    round_id = max(max((r['id'] for r in row['rounds']), default=0), row.get('last_round', 0)) + 1
     at = datetime.now(timezone.utc).isoformat()
     stale = base is not None and base != row['current']
     record = {'id': round_id, 'kind': kind, 'created': at, 'note': note,
@@ -898,7 +933,7 @@ def _append_round(row, plan, kind, note='', cost=None, run=None, base=None, chan
         record['restored_from'] = restored_from
     if raw_building_edit:
         record['raw_building_edit'] = list(raw_building_edit)
-    root = Path(DATA_DIR) / 'rounds'
+    root = rounds_root()
     root.mkdir(parents=True, exist_ok=True)
     target = root / f'{round_id}.json'
     # A same-directory temp file keeps the rename on the same filesystem.
@@ -915,7 +950,7 @@ def _append_round(row, plan, kind, note='', cost=None, run=None, base=None, chan
         os.replace(temp_path, target)
         row['rounds'].append(record)
         if not stale:
-            if row['published'] is None and row['current'] is not None:
+            if row['published'] is None and row['current'] is not None and state_root() == Path(DATA_DIR):
                 row['published'] = row['current']
             row['current'] = round_id
         if kind == 'load':
@@ -1092,13 +1127,18 @@ def _restore_load_state(row, target):
 
 def revert(round_id: int, generation=None) -> int:
     """Copy a historical plan into a new current round and return its int id."""
+    from services.twin_street_houses import workspace, workspace_ready, RESET_MESSAGE
     with _LOCK:
-        expected = _state()['generation'] if generation is None else generation
+        # The household may leave it out; a street workspace must say which house it means.
+        expected = generation if generation is not None or workspace.get() else _state()['generation']
     with LIFECYCLE, _LOCK:
+        if workspace.get() and (expected is None or not workspace_ready(workspace.get())):
+            raise StaleGeneration(RESET_MESSAGE)
         row = _state()
         if expected != row['generation']:
-            raise StaleGeneration('The house was started over. Discard this result.')
-        if build_running():
+            raise StaleGeneration(RESET_MESSAGE if workspace.get()
+                                  else 'The house was started over. Discard this result.')
+        if not workspace.get() and build_running():
             raise ValueError('Stop the build before returning to an earlier house.')
         plan = _read_round(row, round_id)
         restored, origin = _restore_load_state(row, round_id)
@@ -1220,7 +1260,7 @@ def save_hand_edit(plan: dict, reason: str, base: int | None = None) -> int:
 
 def fixes() -> list[dict]:
     with _LOCK:
-        path = Path(DATA_DIR) / 'fixes.jsonl'
+        path = state_root() / 'fixes.jsonl'
         rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line] if path.exists() else []
         return rows + _state()['fixes']
 

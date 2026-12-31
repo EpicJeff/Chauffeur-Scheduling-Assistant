@@ -65,7 +65,7 @@ const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbour
 const {loadKits}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js'));
 const {decodeLight}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/light.js'));
 const {houseGround,litWindows,slotColour}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js'));
-const library=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+const library=await loadKits(readKitJson);
 const run=options=>{const steps=lowHouseSteps(options);let next,n=0;do{next=steps.next();n++;}while(!next.done);assert.ok(n>1);return next.value;};
 const palette={wall:'#aabbcc',trim:'#eeeeee',roof:'#334455',door:'#553322'};
 const t={id:'t',spec:{template:'demo',delta:[0,0]},template:{elastic:{x:[[-10,10]],y:[[-10,10]]}},accentJitter:0};
@@ -97,6 +97,11 @@ colourNear(slotColour({slot:'glass',id:'glass'},palette,'test',0,colourFor),new 
 const bright=Array.from({length:100},(_,i)=>'bright-'+i).find(id=>litWindows(id,['w1']).size);
 const options={selected:{types:[t],assign:{[bright]:fit(false),h2:fit(false)}},records:[record(bright),record('h2')],height:(x,y)=>x/10+y/20,lightFiles:new Map([['demo',{house:file}]]),colourFor};
 const lit=new THREE.MeshStandardMaterial();options.litMaterial=lit;
+{
+ const fixed={...t,template:{fixed_axes:['x','y'],elastic:{x:[],y:[]}}};
+ const a=run({...options,selected:{...options.selected,types:[fixed]}});assert.equal(a.ids.length,2);a.dispose();
+ assert.throws(()=>run({...options,selected:{...options.selected,types:[{...fixed,spec:{...fixed.spec,delta:[0,1]}}]}}),/fixed/);
+}
 {
  const unlit=Array.from({length:100},(_,i)=>'dark-'+i).find(id=>!litWindows(id,['w1']).size);
  const a=run({...options,selected:{types:[t],assign:{[unlit]:fit(false)}},records:[record(unlit)]});assert.equal(a.meshes.length,1,'no warm mesh without a lit pane');a.dispose();

@@ -47,6 +47,10 @@ function rigCard({parts=['wall','roof'],api:send}={}){
 }
 {
  const t=rigCard();assert.equal(t.panel.querySelectorAll('input').length,2);
+ assert.equal(t.button('Edit this plan').hidden,true);
+ const originalLook=t.owner.houseLook;t.owner.houseLook=id=>({...originalLook(id),planId:'cape_cod_a'});
+ fire(t.view.renderer3.domElement,'twinneighbourhoodchange');
+ assert.equal(t.button('Edit this plan').hidden,false);
  const input=t.panel.querySelector('input');for(const hex of ['#111111','#222222','#333333']){input.value=hex;fire(input,'input');}
  assert.equal(t.paints,0);tick();assert.equal(t.paints,1,'one repaint per frame');fire(input,'change');
  await pause(560);assert.equal(t.calls.length,0,'600ms quiet period');await pause(70);assert.equal(t.calls.length,1);
@@ -166,6 +170,16 @@ await review('10 outline warm-up surfaces',async()=>{
   assert.equal(calls,Number(editor||!query),'outline warm-up '+editor+' '+query);
  }
 });
+{
+ let finish;const t=rigCard({api:async()=>new Promise(resolve=>finish=resolve)});
+ const look=t.owner.houseLook;t.owner.houseLook=id=>({...look(id),planId:'cape_cod_a'});
+ fire(t.view.renderer3.domElement,'twinneighbourhoodchange');
+ window.location={href:'street'};window.chfBase='/ingress/check/';
+ t.edit('#123456');click(t.button('Edit this plan'));await pause(0);
+ assert.equal(window.location.href,'street','editor waits for colour save');
+ finish({ok:true,json:async()=>({house_colours:{houses:{a:{colours:{wall:'#123456'},materials:{}}}}})});await pause(0);await pause(0);
+ assert.equal(window.location.href,'/ingress/check/house/street/cape_cod_a/house/editor');t.stop();
+}
 console.log('PASS review map identity, failed saves and brick controls');
 if(reviewFailed)process.exit(1);
 """

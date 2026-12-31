@@ -501,7 +501,7 @@ export function createThumbnails(kit) {
   return { picture, dispose() { renderer.dispose(); } };
 }
 
-export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, onInteract, dock, dialogs, createMenu, history, refreshModels }) {
+export function createLibrary({ houseOnly = false, view, kit, getPlan, tools, op, canEdit, signal, onInteract, dock, dialogs, createMenu, history, refreshModels }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement, host = el('library-panel');
   const raycaster = new THREE.Raycaster(), thumbnails = { current: null };
   let catalog = null, loading = null, tab = 'materials', drag = null, siteDrag = null, chooser = null;
@@ -1004,7 +1004,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     thumbnails.current ||= createThumbnails(kit);
     const grid = el('library-entries'); grid.replaceChildren();
     importNodes.clear(); tiles.clear();
-    if(tab==='items')for(const [tool,name,icon] of [['add-meter','Meter','gauge'],['add-electric-panel','Electric panel','utility-pole'],['add-charger','Charger','plug-zap'],['add-parking','Parking spot','car'],['add-mower','Robot mower','add-mower'],['add-mower-dock','Mower dock','add-mower-dock'],['add-robot-vacuum','Robot vacuum','add-robot-vacuum'],['add-robot-mop','Robot mop','add-robot-mop'],['add-cleaner-dock','Cleaner dock','add-cleaner-dock']]){
+    if(tab==='items' && !houseOnly)for(const [tool,name,icon] of [['add-meter','Meter','gauge'],['add-electric-panel','Electric panel','utility-pole'],['add-charger','Charger','plug-zap'],['add-parking','Parking spot','car'],['add-mower','Robot mower','add-mower'],['add-mower-dock','Mower dock','add-mower-dock'],['add-robot-vacuum','Robot vacuum','add-robot-vacuum'],['add-robot-mop','Robot mop','add-robot-mop'],['add-cleaner-dock','Cleaner dock','add-cleaner-dock']]){
       const button=document.createElement('button');button.type='button';button.setAttribute('aria-label',name);button.append(icon===tool ? railIcon(icon) : svgIcon(icon),document.createTextNode(name));
       button.dataset.equipment=tool;
       button.addEventListener('click',()=>{if(canEdit()){if(!dock)host.hidden=true;el('rail-'+tool)?.click();}});grid.append(button);
@@ -1099,8 +1099,8 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     if (added && online && !place) { if (el('library-search')) el('library-search').value = ''; await browse(); select(asset(entry, false)); }
     else if (added && !row) await browse();
   }
-  const importsQueue = mountImports({ canvas, kit, canEdit, signal, changed: changedImport });
-  const onlinePanel = el('library-online') ? mountOnlineModels(el('library-online'), { signal,
+  const importsQueue = mountImports({ houseOnly, canvas, kit, canEdit, signal, changed: changedImport });
+  const onlinePanel = el('library-online') && !houseOnly ? mountOnlineModels(el('library-online'), { signal,
     onDragStart(event, row, start) {
       if (!canEdit()) return;
       onInteract?.(); dismiss(); event.preventDefault();
@@ -1154,7 +1154,7 @@ export function createLibrary({ view, kit, getPlan, tools, op, canEdit, signal, 
     dock?.show('library');
     browse().catch(report);
   }
-  if (location.hash === '#online-model-token') {
+  if (onlinePanel && location.hash === '#online-model-token') {
     tab = 'online'; host.hidden = false; dock?.show('library');
     el('rail-library').setAttribute('aria-pressed', 'true');
     browse().then(() => el('library-online')?.querySelector('[name="sketchfab_api_token"]')?.focus()).catch(report);

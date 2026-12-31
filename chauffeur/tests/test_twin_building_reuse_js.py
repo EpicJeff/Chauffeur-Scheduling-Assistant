@@ -119,6 +119,20 @@ await test('manifest_changes_during_ready_are_not_certified_as_generated',async(
  assert.notEqual(next.buildings.get('a').model.materials.get('siding'),old.buildings.get('a').model.materials.get('siding'));
  assert.equal(next.buildings.get('a').model.materials.get('siding').color.getHexString(),'abcdef');
 });
+await test('roof_section_siding_library_revision_rebuilds_its_building',async()=>{
+ const p=fixture(),k=structuredClone(kit),asset='roof-only-siding';
+ p.buildings[0].roof.sections[0].rect=[-3,0,15,12];
+ p.buildings[0].roof.sections[0].materials={siding:{id:asset}};
+ k.manifest[asset]={kind:'material',household:true,revision:1,params:{tint:'#112233'}};
+ const before=buildTwin(p,k,'low');await before.ready;
+ const key=buildingKey(p,p.buildings[0],k,'low');
+ k.manifest[asset]={...k.manifest[asset],revision:2,params:{tint:'#abcdef'}};
+ assert.notEqual(buildingKey(p,p.buildings[0],k,'low'),key);
+ const next=buildTwin(p,k,'low',{previous:before});await next.ready;
+ assert.deepEqual(next.buildingsRebuilt,['a']);assert.deepEqual(next.buildingsReused,['b']);
+ const colours=new Set();next.groups.gableFull.traverse(o=>{if(o.isMesh&&o.material.name==='siding')colours.add(o.material.color.getHexString());});
+ assert.ok(colours.has('abcdef'),'rebuilt gable uses the revised roof-only finish');
+});
 await test('only_resolved_model_metadata_refreshes_after_ready',async()=>{
  const asset='import-'+'e'.repeat(32),p=fixture();p.buildings[0].items=[{id:'chair',asset,host:{floor:'room',u:.5,v:.5}}];
  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js'),load=GLTFLoader.prototype.loadAsync,fetchBefore=globalThis.fetch,locationBefore=window.location;
@@ -277,6 +291,27 @@ await test('supplementary_ghosts_and_rebuildLevel_keep_correct_registries',async
   view.rebuildLevel('b','L1',flat,{openings:['door']});assert.notDeepEqual(view.worldBox('door','b'),before);
   const timing=beginEdit({op:'set'});await view.rebuild(flat,{timing});assert.deepEqual(timing.buildings_rebuilt,['b']);assert.deepEqual(timing.buildings_reused,['a']);
  }finally{view.dispose();}
+});
+await test('gable_ends_wear_the_siding_of_their_own_floor',async()=>{
+ const ends=twin=>{const out={};for(const name of ['gableFull','gableCut'])twin.groups[name].traverse(o=>{if(!o.isMesh)return;
+  for(const m of [].concat(o.material))if(m.name==='siding')(out[name]??=new Set()).add('#'+m.color.getHexString());});return Object.fromEntries(Object.entries(out).map(([k,v])=>[k,[...v]]));};
+ const walls=twin=>{const out=new Set();for(const g of Object.values(twin.groups.levels))g.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))if(m.name==='siding')out.add('#'+m.color.getHexString());});return [...out];};
+ for(const windowed of [false,true])for(const where of ['level','roof','none']){
+  const p=fixture();p.buildings=[p.buildings[0]];const b=p.buildings[0];b.roof.sections[0].rect=[-3,0,15,12];const own={id:'siding',color:'#ded8bf'};
+  b.materials.siding={id:'siding',color:'#aa8866'};
+  // A gable window makes the end a wall of its own, with a hole.
+  if(windowed)b.openings.push({id:'attic',kind:'window',section:'roof',gable:'front',x:0,y:6,at:6,width:2,sill:1,head:2,state:'settled'});
+  if(where==='level')b.levels[0].materials={siding:own};
+  if(where==='roof')b.roof.sections[0].materials={siding:own};
+  const first=await build(p),next=structuredClone(p);next.buildings[0].materials.siding={id:'siding',color:'#336699'};
+  const second=await build(next,{previous:first}),label=where+(windowed?' windowed':'');
+  try{
+   assert.deepEqual([ends(first),ends(second)],where==='none'?[{gableFull:['#aa8866'],gableCut:['#aa8866']},{gableFull:['#336699'],gableCut:['#336699']}]
+    :[{gableFull:['#ded8bf'],gableCut:['#ded8bf']},{gableFull:['#ded8bf'],gableCut:['#ded8bf']}],label);
+   // Every floor without its own finish follows the house at once.
+   assert.equal(walls(second).includes('#336699'),where!=='level',label+' walls '+walls(second));assert.ok(!walls(second).includes('#aa8866'),label);
+  }finally{disposeObject(second.root);}
+ }
 });
 await test('rebuildLevel_staleness_survives_an_in_flight_twin_entry',async()=>{
  const shell=new Element();shell.className='editor-shell';const host=new Element();shell.append(host);

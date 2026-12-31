@@ -1053,7 +1053,7 @@ def _derived_path(path):
     return bool(_DERIVED_PATH.search(path))
 
 
-def save(edit, actor_id, reason=''):
+def save(edit, actor_id, reason='', generation=None):
     """Edit the latest round, preserving provenance, history and P0 fix kinds."""
     from services import twin_store
 
@@ -1076,6 +1076,17 @@ def save(edit, actor_id, reason=''):
     # fixes and ancillary metadata together against other readers and writers.
     with twin_store.LIFECYCLE, twin_store._LOCK:
         from services import twin_model, twin_model_bridge, twin_model_ops
+        from services.twin_street_houses import workspace, workspace_ready, RESET_MESSAGE
+        # A workspace edit must say which house it was made for.
+        if workspace.get() and (generation is None or not workspace_ready(workspace.get())):
+            raise twin_store.StaleGeneration(RESET_MESSAGE)
+        if generation is not None:
+            if type(generation) is not int:
+                raise ValueError('The generation must be a whole number.')
+            if generation != twin_store._state()['generation']:
+                raise twin_store.StaleGeneration(
+                    RESET_MESSAGE if workspace.get()
+                    else 'The house was started over. Discard this result.')
         current = twin_store.current_model()
         if current is None:
             raise ValueError('Build a house before editing it.')
@@ -1184,8 +1195,9 @@ def save(edit, actor_id, reason=''):
                 row['place'], row['page_roles'] = place_row['place'], place_row['page_roles']
                 row['sources'] = place_row['sources']
         round_id, written_model, published_normalized = twin_store.update_model(
-            lambda current: model, 'edit', note=summary, changes=changes, state_mutator=metadata,
-            return_model=True, preserve_room_polygons=preserve_polygons, building_ids=building_ids)
+            lambda current: model, 'edit', note=summary, changes=changes, generation=generation,
+            state_mutator=metadata, return_model=True, preserve_room_polygons=preserve_polygons,
+            building_ids=building_ids)
         for tombstone in tombstones:
             twin_store.add_tombstone({**tombstone, 'round': round_id})
         for member in members:

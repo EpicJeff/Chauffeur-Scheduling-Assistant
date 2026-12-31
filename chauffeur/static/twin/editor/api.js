@@ -1,4 +1,11 @@
 import { serverTiming } from '../edit_timing.js';
+// Loaded only by the editor entry point; API-only clients need no page modules.
+export async function openStreetHouse() {
+  return (await import('./street_house.js')).openStreetHouse();
+}
+export async function mountStreetActions(options) {
+  return (await import('./street_house.js')).mountStreetActions(options);
+}
 export { beginEdit, span, observeEditFrame, keepEdit, mountEditTiming } from '../edit_timing.js';
 // The shared nav fetch wrapper owns the parent session and ingress headers.
 export const idleInterval = 60000;
@@ -93,21 +100,23 @@ export async function request(path, method = 'GET', body, area = 'editor', timin
   }
 }
 
-export async function op(operation, timing = null) {
-  try { return await request('op', 'POST', { op: operation }, 'editor', timing); }
+export async function op(operation, timing = null, generation = null) {
+  const body = { op: operation, ...(generation != null ? { generation } : {}) };
+  try { return await request('op', 'POST', body, 'editor', timing); }
   catch (error) {
     report(error); error.shown = true; throw error;
   }
 }
 
 // The queue owns refusals, retries and sign-out notices.
-export function sendOp(operation, timing = null) {
-  return request('op', 'POST', { op: operation }, 'editor', timing);
+export function sendOp(operation, timing = null, generation = null) {
+  const body = { op: operation, ...(generation != null ? { generation } : {}) };
+  return request('op', 'POST', body, 'editor', timing);
 }
 
 export const active = build => ['running', 'paused', 'checkpoint'].includes(build?.state);
 
-export function createPolling({ onState, onBuild, onTick, onError }) {
+export function createPolling({ onState, onBuild, onTick, onError, manual = false }) {
   let build = null, seq = 0, timer = null, pending = null, stopped = false, nextBuild = null;
   const interval = () => build?.streaming || build?.stopping ? streamInterval
     : nextBuild || build?.state === 'running' ? buildInterval : idleInterval;
@@ -115,7 +124,7 @@ export function createPolling({ onState, onBuild, onTick, onError }) {
   const schedule = () => {
     clearTimeout(timer);
     timer = null;
-    if (enabled()) timer = setTimeout(() => pollNow().catch(onError), interval());
+    if (!manual && enabled()) timer = setTimeout(() => pollNow().catch(onError), interval());
   };
   async function readBuild(id) {
     if (id !== build?.id) { build = null; seq = 0; }

@@ -47,7 +47,7 @@ function details(entry, suggested, picture, signal, versions, updates) {
   });
 }
 
-export function mountImports({ canvas, kit, canEdit, signal, changed }) {
+export function mountImports({ houseOnly = false, canvas, kit, canEdit, signal, changed }) {
   const el = id => document.getElementById(id), picker = el('library-import-files');
   if (!picker) return;
   const status = el('library-status'), jobStatus = el('library-jobs'); let busy = false;
@@ -118,7 +118,7 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
     }
   })().catch(() => {});
   const listen = (node, event, action) => node?.addEventListener(event, action, { signal });
-  request('import-settings').then(settings => {
+  if (!houseOnly) request('import-settings').then(settings => {
     if (signal.aborted) return;
     if (el('library-import-unpacked-limit')) el('library-import-unpacked-limit').value = settings.unpacked_limit_mb;
   }).catch(report);
@@ -151,7 +151,7 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
       if (importSignal.aborted) throw new DOMException('Import cancelled.', 'AbortError');
       const names = files.map(f => f.name.toLowerCase());
       if (names.some(n => n.endsWith('.skp'))) throw new Error('SketchUp .skp is not supported; export Collada or glTF from SketchUp.');
-      const settings = await request('import-settings');
+      const settings = houseOnly ? { limit_mb: Infinity } : await request('import-settings');
       if (files.reduce((n, file) => n + file.size, 0) > settings.limit_mb * 1024 * 1024) throw new Error(`Models may be at most ${settings.limit_mb} MB.`);
       status.textContent = 'Loading model…';
       entry = await uploadFiles(files, text => { status.textContent = text; card?.update(text); }, importSignal); rememberImport(entry);
@@ -302,12 +302,12 @@ export function mountImports({ canvas, kit, canEdit, signal, changed }) {
   listen(canvas, 'dragover', event => { if (event.dataTransfer?.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
   listen(canvas, 'drop', event => { if (event.dataTransfer?.files.length) { event.preventDefault(); add([...event.dataTransfer.files]); } });
   listen(el('library-import-limit'), 'change', async () => {
-    if (!canEdit()) return;
+    if (houseOnly || !canEdit()) return;
     try { await request('import-settings', 'PUT', { limit_mb: Number(el('library-import-limit').value) }); }
     catch (error) { report(error); }
   });
   listen(el('library-import-unpacked-limit'), 'change', async () => {
-    if (!canEdit()) return;
+    if (houseOnly || !canEdit()) return;
     try { await request('import-settings', 'PUT', { unpacked_limit_mb: Number(el('library-import-unpacked-limit').value) }); }
     catch (error) { report(error); }
   });

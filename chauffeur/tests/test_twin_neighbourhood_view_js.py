@@ -72,7 +72,9 @@ const plan={buildings:[],site:{lot:ring(-30,-10,60,20),grade_marks:[]}};
 const scene=new THREE.Scene(),stage={centre:[0,0],radius:450};
 const {materialSlot,kitMaterial}=await import(pathToFileURL(input.root+'/static/twin/twin_library.js').href);
 function catalogueFor(){const cache=new Map(),role=r=>{const key='role:'+r;if(!cache.has(key))cache.set(key,kitMaterial(r,input.kit,'high'));return cache.get(key);};return (id,r)=>({material:materialSlot({id},r,input.kit,'high',cache,role),colour:input.kit.manifest[id]?.color||null});}
-const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>JSON.parse(readFileSync(url,'utf8')),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
+const isStreetCopies=url=>url.pathname.endsWith('/api/house/twin/street-houses');
+const readKitJson=url=>isStreetCopies(url)?{copies:[]}:JSON.parse(readFileSync(url,'utf8'));
+const mount=(data=fixture(),options={})=>{const v=mountNeighbourhood(scene,{fetchLightBytes:async url=>readFileSync(url),fetchKitJson:async url=>readKitJson(url),plan,tier:'high',stage,edgeHeight:(x,y)=>groundAt(plan,x,y),acquireWoods,fetchData:async()=>data,...(options.kit?{materialFor:catalogueFor()}:{}),...options});const ready=v.ready;v.ready=ready.then(async result=>{await new Promise(r=>setTimeout(r,10));return result;});for(const name of ['reload','setStage']){const original=v[name].bind(v);v[name]=async(...args)=>{const result=await original(...args);await new Promise(r=>setTimeout(r,10));return result;};}return v;};
 async function check(name,fn){if(process.env.VIEW_FILTER&&!process.env.VIEW_FILTER.split('|').some(filter=>name.includes(filter)))return;try{await fn();passed++;console.log('ok',name);}catch(e){failed++;console.log('FAIL',name,e.stack);}}
 
 async function waitWoods(v){for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,5));assert.ok(v.group.getObjectByName('neighbourhood-woods'));}
@@ -398,7 +400,7 @@ for(const mode of ['normal','slow light','failed light','slow kit','late woods',
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
  const options={kit:input.kit,tier:'low'};
  if(mode==='slow light'||mode==='failed light')options.fetchLightBytes=async url=>{held=true;if(mode==='failed light')throw Error('offline');await gate;return readFileSync(url);};
- if(mode==='slow kit')options.fetchKitJson=async url=>{held=true;await gate;return JSON.parse(readFileSync(url,'utf8'));};
+ if(mode==='slow kit')options.fetchKitJson=async url=>{held=true;await gate;return readKitJson(url);};
  if(mode==='late woods')options.acquireWoods=()=>({ready:gate.then(()=>testAtlas),release(){}});
  if(mode==='near trees'){options.tier='high';options.buildNearTree=async look=>{held=true;await gate;return {triangles:12,parts:[{geometry:new THREE.BoxGeometry(),material:new THREE.MeshStandardMaterial({name:look.id})}]};};}
  let refetch=false;if(mode==='reload')options.fetchData=async()=>{if(refetch)await gate;return structuredClone(d);};
@@ -456,7 +458,7 @@ await check('settled newest refresh ignores older hanging fetch',async()=>{
 await check('settled getter edit during running build',async()=>{
  let held=false,release;const gate=new Promise(r=>release=r);
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
- const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{held=true;await gate;return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};held=true;await gate;return readKitJson(url);}});
  try{
   for(let i=0;i<1000&&!held;i++)await new Promise(r=>setTimeout(r,5));assert.ok(held);
   assert.equal(v.settled,false);const pending=v.setStage({...stage,radius:400});assert.equal(v.settled,false);
@@ -473,7 +475,7 @@ await check('settled getter failed build',async()=>{
 await check('regression woods edit starts kit retry without waiting',async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
  const clock=Date.now;let now=clock(),fail=true,release;const gate=new Promise(r=>release=r);Date.now=()=>now;
- const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old style failure');await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old style failure');await gate;}return readKitJson(url);}});
  try{await v.ready;await waitWoods(v);fail=false;now+=31000;d.woods_mix={oak:1,ash:0,aspen:0,pine:0,brush:.1};
   await Promise.race([v.reload(),new Promise((_,reject)=>setTimeout(()=>reject(Error('woods edit waited for kit')),2000))]);assert.equal(v.woodsMixHand.oak,1);
   release();for(let i=0;i<1500&&v.metrics.error;i++)await new Promise(r=>setTimeout(r,5));assert.equal(v.metrics.error,undefined);
@@ -507,7 +509,7 @@ for(const arrival of ['selection','selected','ended','two-refreshes','woods'])aw
  const gate=new Promise(r=>release=r),loading=new Promise(r=>entered=r);Date.now=()=>now;
  globalThis.selectionStarted=options=>{builds++;seen.push(options.kits.has('saltbox'));};
  globalThis.observeHouseTypes=()=>{if(editStarted&&builds===2&&arrival==='selected'){release();}};
- const v=mount(d,{tier:'low',kit:input.kit,isPaused:()=>paused,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old kit failure');entered();await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier:'low',kit:input.kit,isPaused:()=>paused,fetchData:async()=>d,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old kit failure');entered();await gate;}return readKitJson(url);}});
  try{await v.ready;await waitWoods(v);fail=false;now+=31000;const refresh=v.reload();await loading;
   if(arrival==='two-refreshes'){const second=v.reload();release();await Promise.all([refresh,second]);}
   else{
@@ -546,7 +548,7 @@ await check('a style landing while an edit reuses the houses still reaches the s
  const d=fixture();d.mix=libraryMix;d.houses=Array.from({length:17},(_,i)=>house(-298+(i%8)*85,-100-Math.floor(i/8)*45,'gable',0,40,32));
  const clock=Date.now;let now=clock(),fail=true,release,paused=false;const seen=[],gate=new Promise(r=>release=r),lawn=new THREE.MeshStandardMaterial({color:'#336633'});Date.now=()=>now;
  globalThis.selectionStarted=o=>seen.push(o.kits.has('saltbox'));
- const v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,isPaused:()=>paused,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old kit failure');await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier:'low',kit:input.kit,getLawnMaterial:()=>lawn,isPaused:()=>paused,fetchData:async()=>d,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('old kit failure');await gate;}return readKitJson(url);}});
  try{await v.ready;await waitWoods(v);assert.deepEqual(seen,[false]);fail=false;now+=31000;
   lawn.color.set('#224422');paused=true;const edit=v.setStage(stage);await new Promise(r=>setTimeout(r,120));
   const arrived=new Promise(r=>{globalThis.afterKitsLoaded=r;});release();await arrived;await new Promise(r=>setTimeout(r,20));paused=false;await edit;
@@ -563,14 +565,14 @@ await check('unchanged refresh during the first selection does not restart it',a
 for(const tier of ['low','high'])await check('an edit just before a bad style file on first load keeps real houses '+tier,async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=[-60,0,60].map(x=>house(x,-100,'gable',0,40,32));
  let release,entered;const gate=new Promise(r=>release=r),loading=new Promise(r=>entered=r);
- const v=mount(d,{tier,kit:input.kit,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){entered();await gate;throw Error('bad style file');}return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier,kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/saltbox.json')){entered();await gate;throw Error('bad style file');}return readKitJson(url);}});
  try{await loading;const edit=v.setStage({...stage,radius:440});release();await edit;assert.match(v.metrics.error,/bad style file/);assert.equal(v.metrics.plain_lots,0,'every lot has a real house');}
  finally{release();v.dispose();}
 });
 for(const tier of ['low','high'])await check('a street paused past the style deadline settles '+tier,async()=>{
  const d=fixture();d.mix=libraryMix;d.houses=[house(0,-100,'gable',0,40,32)];
  const clock=Date.now;let now=clock(),fail=true,paused=false;const seen=[];Date.now=()=>now;globalThis.selectionStarted=o=>seen.push(o.kits.has('saltbox'));
- const v=mount(d,{tier,kit:input.kit,isPaused:()=>paused,fetchKitJson:async url=>{if(fail&&url.pathname.endsWith('/saltbox.json'))throw Error('bad style file');return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier,kit:input.kit,isPaused:()=>paused,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(fail&&url.pathname.endsWith('/saltbox.json'))throw Error('bad style file');return readKitJson(url);}});
  try{await v.ready;await waitWoods(v);assert.deepEqual(seen,[false]);
   paused=true;const edit=v.setStage({...stage,radius:440});await new Promise(r=>setTimeout(r,120));fail=false;now+=31000;paused=false;await edit;
   for(let i=0;i<1500&&(!seen.at(-1)||v.metrics.error||v.metrics.plain_lots);i++)await new Promise(r=>setTimeout(r,5));
@@ -604,7 +606,7 @@ function slowStyle(tier,options={}){
  const d=fixture();d.mix=libraryMix;d.houses=[-60,0,60].map(x=>house(x,-100,'gable',0,40,32));
  const clock=Date.now;let fail=true,late=0,release;const gate=new Promise(r=>release=r),seen=[];Date.now=()=>clock()+late;
  globalThis.selectionStarted=o=>seen.push(o.kits.has('saltbox'));
- const v=mount(d,{tier,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('bad style file');await gate;}return JSON.parse(readFileSync(url,'utf8'));},...options});
+ const v=mount(d,{tier,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('bad style file');await gate;}return readKitJson(url);},...options});
  return {v,seen,release,due(){fail=false;late=31000;},end(){release();v.dispose();Date.now=clock;delete globalThis.selectionStarted;delete globalThis.duringSelection;}};
 }
 const settled=async ok=>{for(let i=0;i<800&&!ok();i++)await new Promise(r=>setTimeout(r,5));return ok();};
@@ -677,7 +679,7 @@ await check('automatic light retry covers files outside an in-flight retry',asyn
 await check('persistent kit retry does not rebuild a settled street',async()=>{
  const d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
  const clock=Date.now;let now=clock(),builds=0,fail=true;Date.now=()=>now;globalThis.observeHouseTypes=()=>builds++;
- const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(fail&&url.pathname.endsWith('/saltbox.json'))throw Error('persistent');return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{tier:'low',kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(fail&&url.pathname.endsWith('/saltbox.json'))throw Error('persistent');return readKitJson(url);}});
  try{await v.ready;await waitWoods(v);const meshes=[...v.group.children];for(let i=0;i<2;i++){now+=31000;await v.reload();await v.setStage(stage);assert.equal(builds,1);assert.deepEqual(v.group.children,meshes);}fail=false;now+=31000;await v.reload();assert.equal(builds,2);assert.equal(v.metrics.error,undefined);}
  finally{v.dispose();Date.now=clock;delete globalThis.observeHouseTypes;}
 });
@@ -685,7 +687,7 @@ for(const edit of ['stage','map'])await check('a hanging style file does not hol
  let d=fixture();d.mix=[{kit:'suburban_1990s',weight:1}];d.houses=[house(0,-100,'gable',0,40,32)];
  const clock=Date.now;let now=clock(),builds=0,fail=true,release;const gate=new Promise(r=>release=r);Date.now=()=>now;globalThis.observeHouseTypes=()=>builds++;
  const p=structuredClone(plan);let grade=0;
- const v=mount(d,{plan:p,tier:'low',kit:input.kit,edgeHeight:()=>grade,fetchData:async()=>d,fetchKitJson:async url=>{if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('offline');await gate;}return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{plan:p,tier:'low',kit:input.kit,edgeHeight:()=>grade,fetchData:async()=>d,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/saltbox.json')){if(fail)throw Error('offline');await gate;}return readKitJson(url);}});
  try{await v.ready;await waitWoods(v);const terrain=v.group.getObjectByName('neighbourhood-terrain');fail=false;now+=31000;
   if(edit==='stage'){grade=8;await v.setStage({...stage,radius:440},{plan:p});}else{d={...structuredClone(d),stamp:d.stamp+'-new'};await v.reload();}
   assert.notEqual(v.group.getObjectByName('neighbourhood-terrain'),terrain,'the edit is on screen while the style file hangs');assert.equal(builds,2);assert.ok(v.metrics.light_lots>0);
@@ -985,7 +987,7 @@ await check('template loader reaches real view selection and metrics; errors ret
   assert.ok(observed.options.templates instanceof Map);assert.equal(observed.result.types[0].spec.template,t.id);
   assert.equal(v.metrics.template_lots,1);assert.equal(v.metrics.fallback_lots,0);
  }finally{v.dispose();delete globalThis.observeHouseTypes;}
- const bad=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(url.pathname.endsWith('/templates/suburban_1990s_a.json'))throw Error('missing template');return JSON.parse(readFileSync(url,'utf8'));}});
+ const bad=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(url.pathname.endsWith('/templates/suburban_1990s_a.json'))throw Error('missing template');return readKitJson(url);}});
  try{assert.equal(await bad.ready,true);assert.match(bad.metrics.error,/suburban_1990s\/suburban_1990s_a: missing template/);assert.ok(bad.group.children.some(o=>o.isBatchedMesh));}
  finally{bad.dispose();}
 });
@@ -1703,7 +1705,7 @@ await check('authored roof and siding reach the finish in batches and far shells
   globalThis.observeHouseTypes=(_,result)=>{
    for(const row of Object.values(result.assign))Object.assign(row.palette,{wall:finish,roof:finish});
   };
-  const v=mount(d,{kit:input.kit,nearFt:150,fetchKitJson:async url=>{const data=JSON.parse(readFileSync(url,'utf8'));if(data.id&&libraryIds.includes(data.id))delete data.templates;return data;},materialFor:(_,role)=>
+  const v=mount(d,{kit:input.kit,nearFt:150,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};const data=readKitJson(url);if(data.id&&libraryIds.includes(data.id))delete data.templates;return data;},materialFor:(_,role)=>
    ['siding','walls'].includes(role)?reference(wall,cladding):role==='roof'?reference(roof,roof_material):
     {material:new THREE.MeshStandardMaterial(),colour:null}});
   try{
@@ -1758,7 +1760,7 @@ await check('kit failures retain shells; valid mix changes rebuild with one kit 
  assert.match(failed.metrics.error,/offline kits/);assert.ok(!failed.group.children.some(o=>o.isBatchedMesh));assert.ok(failed.counts().triangles>0);failed.dispose();
  let calls=0,mapGets=0,payload={...d,mix:[{kit:'ranch',weight:1}]};
  const selections=[];globalThis.observeHouseTypes=(options,result)=>selections.push(result.types.map(t=>t.spec.kit));
- const v=mount(null,{kit:input.kit,fetchData:async()=>{mapGets++;return payload;},fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});assert.equal(await v.ready,true);
+ const v=mount(null,{kit:input.kit,fetchData:async()=>{mapGets++;return payload;},fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};calls++;return readKitJson(url);}});assert.equal(await v.ready,true);
  const first=v.group.children.filter(o=>o.isBatchedMesh),before=calls;payload={...d,mix:[{kit:'dutch_colonial',weight:1}]};assert.equal(await v.reload(),true);
  assert.equal(mapGets,2,'one neighbourhood GET per revision, no extra map requests');
  assert.deepEqual(selections,[['ranch'],['dutch_colonial']],'same compiled stamp, changed mix rebuilds type selection');
@@ -1768,7 +1770,7 @@ await check('a type-selection error recovers without leaving a kit retry pending
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,attempts=0;
  const now=Date.now;let clock=now();Date.now=()=>clock;
  globalThis.observeHouseTypes=()=>{if(++attempts===1)throw Error('transient type selection');};
- const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{calls++;return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};calls++;return readKitJson(url);}});
  try{
   assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient type selection/);assert.equal(calls,kitLoads);
   assert.equal(await v.setStage({...stage,radius:451}),true);assert.equal(v.metrics.error,undefined);
@@ -1785,7 +1787,7 @@ await check('a type-selection error recovers without leaving a kit retry pending
 await check('rejected kit index retries on a later refresh with the same stamp',async()=>{
  const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0;
  const now=Date.now;let clock=now();Date.now=()=>clock;
- const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(++calls===1)throw Error('transient kit failure');return JSON.parse(readFileSync(url,'utf8'));}});
+ const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(++calls===1)throw Error('transient kit failure');return readKitJson(url);}});
  try{
   assert.equal(await v.ready,true);assert.match(v.metrics.error,/transient kit failure/);
   assert.ok(!v.group.children.some(o=>o.isBatchedMesh));
@@ -1803,7 +1805,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
  const now=Date.now;let clock=now();Date.now=()=>clock;
  try{for(const mode of ['empty','all','partial','invalid']){
   const d=fixture();d.houses=[house(0,-100,'gable',0,40,32)];let calls=0,recovered=false;
-  const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{
+  const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};
    calls++;const path=url.pathname;
    if(!recovered){
     if(mode==='empty'&&path.endsWith('index.json'))return {version:1,kits:[]};
@@ -1811,7 +1813,7 @@ await check('empty, partial and invalid kit files retry with 30-second back-off'
      if(mode==='invalid')return {};throw Error('kit file offline');
     }
    }
-   return JSON.parse(readFileSync(url,'utf8'));
+   return readKitJson(url);
   }});
   try{
    assert.equal(await v.ready,true);assert.ok(v.metrics.error,mode+' reports failure');
@@ -1866,8 +1868,8 @@ await check('an unstretchable template leaves only its own house as a shell',asy
  });
  d.seed=0;
  while(!d.houses.every((lot,i)=>kitForLot(d.mix,`${d.seed}|${lot.id}`)===ids[i]))d.seed++;
- const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{
-  const value=JSON.parse(readFileSync(url,'utf8'));
+ const v=mount(d,{kit:input.kit,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};
+  const value=readKitJson(url);
   if(/\/templates\/raised_ranch_[^/]+\.json$/.test(url.pathname))
    value.plan.buildings[0].walls[0].unstretchable=[1,2];
   return value;
@@ -2182,7 +2184,7 @@ for(const mode of ['typed','reuse woods edit','kits fail and retry','atlas held 
  const p=structuredClone(plan);let d=fixture(),selected,failKit=mode==='kits fail and retry',resolveAtlas;
  const h=house(0,-80,'gable',0,50,36);d.roads=[];h.shrubs=Array(8).fill([0,0,2]);h.trees=[[0,-165,20]];d.houses=[h];
  globalThis.observeHouseTypes=(options,result)=>selected=result;
- const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(failKit)throw Error('yard kit offline');return JSON.parse(readFileSync(url,'utf8'));},...(mode==='atlas held then superseded'?{acquireWoods:()=>({ready:new Promise(r=>resolveAtlas=r),release(){}})}:{})});
+ const v=mount(d,{plan:p,kit:input.kit,fetchData:async()=>d,fetchKitJson:async url=>{if(isStreetCopies(url))return {copies:[]};if(failKit)throw Error('yard kit offline');return readKitJson(url);},...(mode==='atlas held then superseded'?{acquireWoods:()=>({ready:new Promise(r=>resolveAtlas=r),release(){}})}:{})});
  const waitCards=async()=>{for(let i=0;i<1000&&!v.group.getObjectByName('neighbourhood-woods');i++)await new Promise(r=>setTimeout(r,10));assert.ok(v.group.getObjectByName('neighbourhood-woods'));};
  try{
   assert.equal(await v.ready,true);

@@ -4,9 +4,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>House editor</title>
+  <title>{% if street_house_id %}{{ street_house_name }}, street house{% else %}House editor{% endif %}</title>
   {% include 'ha_theme.html' %}
-  <style>
+  {% if street_house_id %}<script>window.chfNavPassive = true;</script>{% endif %}<style>{% if street_house_id %}[data-street-hidden] { display: none !important; } #street-status:empty { display: none; }{% endif %}
     :root {
       --twinGlass: rgba(17,19,24,.62);
       --twinGlassStrong: rgba(17,19,24,.82);
@@ -75,33 +75,33 @@
     });
   </script>
 </head>
-<body data-twin-editor>
+<body data-twin-editor{% if street_house_id %} data-street-house="{{ street_house_id }}" data-street-house-name="{{ street_house_name }}"{% endif %}>
   <div id="editor-chrome">{% include 'nav.html' %}</div>
   <main class="editor-shell" aria-label="House editor">
     <div id="editor-scene" aria-label="Interactive house preview"></div>
 
     {% macro tool_button(tool, label, menu=false) -%}
-      <button id="rail-{{ tool }}" type="button" data-editor-icon="{{ tool }}" title="{{ label }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if tool == 'select' else 'false' }}" {% if tool not in ['select', 'library', 'add-effect', 'ground'] %}disabled{% endif %} {% if tool == 'library' %}aria-controls="library-panel"{% endif %}><span{% if not menu %} class="editor-sr-only"{% endif %}>{{ label }}</span></button>
+      <button id="rail-{{ tool }}"{% if street_house_id and tool in ["sheet", "ground", "add-effect", "add-anchor"] %} data-street-hidden hidden inert{% endif %} type="button" data-editor-icon="{{ tool }}" title="{{ label }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if tool == 'select' else 'false' }}" {% if tool not in ['select', 'library', 'add-effect', 'ground'] %}disabled{% endif %} {% if tool == 'library' %}aria-controls="library-panel"{% endif %}><span{% if not menu %} class="editor-sr-only"{% endif %}>{{ label }}</span></button>
     {%- endmacro %}
     <header id="editor-top">
     <div id="editor-toolbar" role="toolbar" aria-label="House editor toolbar">
       <details id="editor-menu" data-toolbar-group="menu" class="editor-toolbar-menu">
         <summary aria-label="House menu" title="House menu" data-editor-icon="menu"><span class="editor-sr-only">Menu</span></summary>
-        <div><button id="editor-houses" type="button">Houses</button>
-          <a id="editor-library-page" href="{{ _up }}house/library" target="_blank" rel="noopener">Library</a>
-          <button id="editor-manage-sources" type="button">Your place</button>
-          <button id="menu-house-materials" type="button">House materials</button>
+        <div><button id="editor-houses"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button">Houses</button>
+          <a id="editor-library-page"{% if street_house_id %} data-street-hidden hidden inert{% endif %} href="{{ _up }}house/library" target="_blank" rel="noopener">Library</a>
+          <button id="editor-manage-sources"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button">Your place</button>
+          {% if street_house_id %}<button id="street-reset" type="button" disabled>Start again from the original</button>{% endif %}<button id="menu-house-materials" type="button">House materials</button>
           <button id="menu-settings" type="button">Settings</button>
-          <button id="menu-upload" type="button">Upload more</button>
-          <button id="menu-director" type="button" disabled>Art director</button>
-          <button id="menu-advanced" type="button" disabled>Advanced: edit the plan file</button>
-          <button id="menu-start-over" type="button" disabled>Start over</button>
+          <button id="menu-upload"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button">Upload more</button>
+          <button id="menu-director"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" disabled>Art director</button>
+          <button id="menu-advanced"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" disabled>Advanced: edit the plan file</button>
+          <button id="menu-start-over"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" disabled>Start over</button>
           <div role="group" aria-label="Clipboard">{{ tool_button('copy', 'Copy', true) }}{{ tool_button('paste', 'Paste', true) }}</div>
 
-          <button id="menu-record" type="button" hidden disabled>Download build record</button>
-          <a href="{{ _up }}house/twin">House preview</a></div>
+          <button id="menu-record"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" hidden disabled>Download build record</button>
+          <a{% if street_house_id %} data-street-hidden hidden inert{% endif %} href="{{ _up }}house/twin">House preview</a></div>
       </details>
-      <h1 id="editor-house-name" data-toolbar-group="house">House editor</h1>
+      <h1 id="editor-house-name" data-toolbar-group="house">{% if street_house_id %}{{ street_house_name }}, street house{% else %}House editor{% endif %}</h1>
       <span id="editor-toolbar-save-state" data-toolbar-group="save" aria-hidden="true">Saved</span>
     <nav id="editor-rail" aria-label="House tools">
       <div data-toolbar-group="select" role="group" aria-label="Select and transform">
@@ -121,7 +121,7 @@
       <div data-toolbar-group="yard" role="group" aria-label="Yard">{{ tool_button('ground', 'Ground and yard') }}</div>
       <div data-toolbar-group="fixtures" role="group" aria-label="Fixtures">
         {{ tool_button('add-effect', 'Add effect') }}{{ tool_button('add-anchor', 'Add anchor') }}
-        <details id="editor-equipment-menu" class="editor-toolbar-menu"><summary aria-label="Equipment" title="Equipment" data-editor-icon="equipment"><span class="editor-sr-only">Equipment</span></summary>
+        <details id="editor-equipment-menu"{% if street_house_id %} data-street-hidden hidden inert{% endif %} class="editor-toolbar-menu"><summary aria-label="Equipment" title="Equipment" data-editor-icon="equipment"><span class="editor-sr-only">Equipment</span></summary>
           <div>{% for tool, label in [('add-meter', 'Add meter'), ('add-electric-panel', 'Add electric panel'), ('add-charger', 'Add charger'), ('add-parking', 'Add parking spot'), ('add-mower', 'Add robot mower'), ('add-mower-dock', 'Add mower dock'), ('add-robot-vacuum', 'Add robot vacuum'), ('add-robot-mop', 'Add robot mop'), ('add-cleaner-dock', 'Add cleaner dock')] %}{{ tool_button(tool, label) }}{% endfor %}</div>
         </details>
       </div>
@@ -163,13 +163,13 @@
         {% endfor %}</div>
         <p id="editor-mode-help">Lit is full light; Unlit is fastest; Wireframe and Lit wireframe show edges; Clay shows shape and shadows.</p>
       </div>
-      <div class="editor-camera-row" role="group" aria-label="Neighbourhood">
+      <div{% if street_house_id %} data-street-hidden hidden inert{% endif %} class="editor-camera-row" role="group" aria-label="Neighbourhood">
         <span>Neighbourhood</span>
         <div><button type="button" data-editor-neighbourhood aria-pressed="false">Off</button></div>
       </div>
       <div id="editor-lighting" role="group" aria-label="Lighting" aria-describedby="editor-lighting-help">
         <span>Lighting</span>
-        <div>{% for mode, label in [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('live', 'Live weather')] %}
+        <div>{% for mode, label in ([('day', 'Day'), ('night', 'Night')] if street_house_id else [('day', 'Day'), ('night', 'Night'), ('now', 'Now'), ('live', 'Live weather')]) %}
           <button type="button" data-editor-lighting="{{ mode }}" aria-pressed="{{ 'true' if mode == 'day' else 'false' }}">{{ label }}</button>
         {% endfor %}
           <button type="button" data-editor-preview-all aria-pressed="false">Preview all fixtures</button>
@@ -179,8 +179,8 @@
     </nav>
       </details>
     </div>
-    <div id="editor-chip" aria-label="Build status, spend and lighting"></div>
-    <section id="editor-genbar" aria-label="Generation controls" hidden>
+    {% if street_house_id %}<div id="editor-chip" aria-label="Street house actions"><div id="street-actions" class="editor-publish"><button id="street-save" type="button" disabled>Save to the street</button><button id="street-back" type="button" disabled>Back to the street</button><output id="street-status" role="status"></output></div></div>{% else %}<div id="editor-chip" aria-label="Build status, spend and lighting"></div>{% endif %}
+    <section id="editor-genbar"{% if street_house_id %} data-street-hidden hidden inert{% endif %} aria-label="Generation controls" hidden>
       <button id="editor-check-step" type="button" hidden>Check this step</button>
       <button id="editor-resume" type="button" hidden>Resume</button>
       <button id="editor-stop" type="button" aria-label="Stop build" hidden>Stop</button>
@@ -193,7 +193,7 @@
         <p id="draw-note" role="status"></p>
         <button id="draw-cancel" type="button">Cancel drawing</button>
       </section>
-      <section id="device-tools" aria-label="Device placement" hidden>
+      <section id="device-tools"{% if street_house_id %} data-street-hidden hidden inert{% endif %} aria-label="Device placement" hidden>
         <p id="device-note" role="status"></p>
         <button id="device-cancel" type="button">Cancel placement</button>
       </section>
@@ -212,7 +212,7 @@
       <div id="dock-top">
         <div id="dock-tabs" role="tablist" aria-label="Editor panels">
           {% for tab, label in [('scene', 'Scene'), ('layers', 'Layers'), ('library', 'Library'), ('argyle', 'Argyle')] %}
-          <button id="dock-tab-{{ tab }}" type="button" role="tab" data-dock-tab="{{ tab }}" aria-selected="{{ 'true' if tab == 'scene' else 'false' }}" aria-controls="dock-pane-{{ tab }}">{{ label }}</button>
+          <button id="dock-tab-{{ tab }}"{% if street_house_id and tab == "argyle" %} data-street-hidden hidden inert{% endif %} type="button" role="tab" data-dock-tab="{{ tab }}" aria-selected="{{ 'true' if tab == 'scene' else 'false' }}" aria-controls="dock-pane-{{ tab }}">{{ label }}</button>
           {% endfor %}
         </div>
         <section id="dock-pane-scene" role="tabpanel" aria-labelledby="dock-tab-scene">
@@ -224,14 +224,14 @@
           <aside id="editor-floors" aria-label="Floors"><span>Floors</span>
             <div id="scene-tree"></div><div id="scene-floor-actions"></div>
           </aside>
-          <div id="scene-lot"></div>
-          <div id="scene-yard"></div>
+          <div id="scene-lot"{% if street_house_id %} data-street-hidden hidden inert{% endif %}></div>
+          <div id="scene-yard"{% if street_house_id %} data-street-hidden hidden inert{% endif %}></div>
         </section>
         <section id="dock-pane-layers" role="tabpanel" aria-labelledby="dock-tab-layers" hidden>
           <h3>Layers</h3>
           <div id="layer-kinds"></div>
-          <button id="layer-sheet" type="button" aria-pressed="false">Sheet underlay</button>
-          <button id="layer-grade" type="button" aria-pressed="false">Grade</button>
+          <button id="layer-sheet"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" aria-pressed="false">Sheet underlay</button>
+          <button id="layer-grade"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" aria-pressed="false">Grade</button>
           <p>Grade: blue is lower, orange is higher. Heights are feet from the lot datum.</p>
         </section>
         <section id="dock-pane-library" role="tabpanel" aria-labelledby="dock-tab-library" hidden>
@@ -240,14 +240,14 @@
             <div role="tablist" aria-label="Library categories">
               <button type="button" role="tab" data-library-tab="materials" aria-selected="true" aria-controls="library-entries">Materials</button>
               <button type="button" role="tab" data-library-tab="items" aria-selected="false" aria-controls="library-entries">Items</button>
-              <button type="button" role="tab" data-library-tab="online" aria-selected="false" aria-controls="library-online">Online</button>
+              <button{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" role="tab" data-library-tab="online" aria-selected="false" aria-controls="library-online">Online</button>
             </div>
             <button id="library-import" type="button">Import model</button>
             <input id="library-import-files" type="file" accept=".glb,.gltf,.bin,image/*,.tga,.zip,.dae,.kmz" multiple hidden>
             <label>Search models<input id="library-search" type="search" aria-label="Search models"></label>
             <p>Import glTF/GLB, Collada (.dae) or KMZ. A zip of a model folder works. SketchUp .skp is not supported; export Collada or glTF from SketchUp.</p>
 
-            <details id="library-import-settings"><summary>Import settings</summary></details>
+            <details id="library-import-settings"{% if street_house_id %} data-street-hidden hidden inert{% endif %}><summary>Import settings</summary></details>
             <p id="library-status" role="status">Opening the library…</p>
             <p id="library-jobs" role="status" aria-live="polite"></p>
             <div id="library-entries" role="tabpanel"></div>
@@ -256,7 +256,7 @@
             </section>
             <div id="library-actions" role="group" aria-label="Selected Library asset" hidden></div>
           </aside>
-          <a href="{{ _up }}house/library" target="_blank" rel="noopener">Library</a>
+          <a{% if street_house_id %} data-street-hidden hidden inert{% endif %} href="{{ _up }}house/library" target="_blank" rel="noopener">Library</a>
         </section>
         <section id="dock-pane-argyle" role="tabpanel" aria-labelledby="dock-tab-argyle" hidden>
           <aside id="editor-agent" aria-label="Argyle">
@@ -280,7 +280,7 @@
       <div id="editor-sidebar">
         <section id="dock-properties" aria-label="Properties">
           <header id="properties-heading"><button id="properties-back" type="button" aria-label="Back in Properties" title="Back" disabled>←</button><h2 id="properties-crumbs">Properties</h2></header>
-          <div id="properties-empty"><p>Nothing selected</p><button id="properties-house-materials" type="button">House materials</button><button id="properties-your-place" type="button">Your place</button></div>
+          <div id="properties-empty"><p>Nothing selected</p><button id="properties-house-materials" type="button">House materials</button><button id="properties-your-place"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button">Your place</button></div>
           <div id="properties-content">
             <aside id="piece-card" aria-label="Selected piece" hidden></aside>
             <aside id="pause-card" aria-label="Check this step" hidden>
@@ -293,7 +293,7 @@
               <p id="pause-instruction" role="status"></p><button id="pause-cancel" type="button">Cancel adjustment</button>
             </aside>
             <section id="draw-options" aria-label="Draw options" hidden><h3 id="draw-options-title">Drawing</h3><p id="draw-options-note"></p></section>
-            <section id="device-options" aria-label="Device options" hidden><h3>Placement options</h3><p id="device-options-note"></p></section>
+            <section id="device-options"{% if street_house_id %} data-street-hidden hidden inert{% endif %} aria-label="Device options" hidden><h3>Placement options</h3><p id="device-options-note"></p></section>
             <section id="roof-options" aria-label="Roof options" hidden><h3>Roof</h3><p id="roof-options-note"></p>
               <div id="roof-choices"><button id="roof-over" type="button">Roof over this</button><button id="roof-draw" type="button">Draw roof area</button><button id="roof-dormer" type="button">Add dormer</button></div>
             </section>
@@ -317,12 +317,12 @@
     </aside>
 
     <div id="editor-dialog-sources" hidden>
-      <section id="editor-front-door" class="place-card" hidden>
+      <section id="editor-front-door"{% if street_house_id %} data-street-hidden hidden inert{% endif %} class="place-card" hidden>
         <h2>Let's make your house</h2>
         <button id="editor-add-files" type="button">Add plans and photos</button>
         <button id="editor-draw-myself" type="button">Draw it myself</button>
       </section>
-      <section id="place-view" aria-label="Your files" hidden>
+      <section id="place-view"{% if street_house_id %} data-street-hidden hidden inert{% endif %} aria-label="Your files" hidden>
         <header class="place-header">
           <div><h2 id="place-title">Your files</h2><p id="place-about">The lot and every building, with their drawings and photos.</p></div>
           <button id="place-close" type="button">Back to the house</button>
@@ -385,7 +385,7 @@
             <button id="place-build" data-place-step="Build" class="place-primary" type="button" disabled>Build your place</button></div>
         </footer>
       </section>
-      <section id="houses-panel" class="houses-panel" role="dialog" aria-modal="true" aria-labelledby="houses-title" hidden>
+      <section id="houses-panel"{% if street_house_id %} data-street-hidden hidden inert{% endif %} class="houses-panel" role="dialog" aria-modal="true" aria-labelledby="houses-title" hidden>
         <header class="place-header"><h2 id="houses-title">Houses</h2><button id="houses-close" type="button">Close</button></header>
         <div class="place-scroll">
           <div class="editor-actions"><button id="houses-save" type="button">Save current house</button>
@@ -397,7 +397,7 @@
         </div>
         <footer class="place-footer"><p id="houses-status" role="status">Opening saved houses…</p></footer>
       </section>
-      <section id="editor-advanced" aria-labelledby="advanced-title" hidden>
+      <section id="editor-advanced"{% if street_house_id %} data-street-hidden hidden inert{% endif %} aria-labelledby="advanced-title" hidden>
         <h3 id="advanced-title">Advanced: edit the plan file</h3>
         <p>Changes need a reason, recorded with each fix.</p>
         <form id="advanced-form">
@@ -416,9 +416,9 @@
       <section id="house-materials" hidden></section>
       <section id="editor-settings" hidden>
         <label for="editor-check-edits"><input id="editor-check-edits" type="checkbox"> Check every edit</label>
-        <button id="menu-reset-spend" type="button" disabled>Reset spend total</button>
-        <button id="menu-edit-timing" type="button" aria-pressed="false">Show edit timing</button>
-        <button id="menu-send-timing" type="button">Send timing report</button>
+        <button id="menu-reset-spend"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" disabled>Reset spend total</button>
+        <button id="menu-edit-timing"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button" aria-pressed="false">Show edit timing</button>
+        <button id="menu-send-timing"{% if street_house_id %} data-street-hidden hidden inert{% endif %} type="button">Send timing report</button>
       </section>
     </div>
     <div id="editor-dialog" aria-modal="true" aria-labelledby="editor-dialog-title" hidden>
@@ -429,7 +429,7 @@
     </div>
     <div id="editor-context-menu" role="menu" aria-label="Actions" hidden></div>
   </main>
-  {% include 'components/control_center.html' %}
+  {% with dialogs_only=street_house_id %}{% include 'components/control_center.html' %}{% endwith %}
   <script type="module">
     import(window.chfBase + {{ 'static/twin/editor/editor.js' | ver | tojson }})
       .then(module => module.boot()).catch(() => {

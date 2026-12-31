@@ -18,6 +18,9 @@ def start_bearing_job():
     A separate small cache retains attempts beyond the scene cache's 12h TTL.
     Only hashes and bearings are persisted, never addresses or credentials.
     """
+    from services.twin_street_houses import workspace
+    if workspace.get():
+        return
     _, _, key = house_map.lookup_context()
     path = Path(storage.DB_PATH).with_name('house_map_bearing.json')
     identity = (str(path),key)
@@ -71,7 +74,8 @@ def start_bearing_job():
 
 
 def site(*, lot=None, settings=None):
-    settings = storage.get_settings() if settings is None else settings
+    from services.twin_street_houses import workspace
+    settings = {} if workspace.get() else (storage.get_settings() if settings is None else settings)
     lot = twin_store.place().get('lot', {}) if lot is None else lot
     bearing = lot.get('front_bearing_deg', 180)
     bearing_source = 'dial' if 'front_bearing_deg' in lot else 'default'

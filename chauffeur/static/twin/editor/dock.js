@@ -30,7 +30,7 @@ export function createDock({ host }) {
   let page = null, tool = null, top = 42, drag = null, active = 'scene';
   const notify = () => { for (const fn of resized) fn(); };
   function show(tab) {
-    if (!['scene', 'layers', 'library', 'argyle'].includes(tab)) return;
+    if (!['scene', 'layers', 'library', 'argyle'].includes(tab) || el('dock-tab-' + tab)?.closest('[inert]')) return;
     active = tab;
     for (const button of host.querySelectorAll('[data-dock-tab]')) {
       const selected = button.dataset.dockTab === tab;
@@ -104,7 +104,7 @@ export function createDock({ host }) {
   for (const button of host.querySelectorAll('[data-dock-tab]')) {
     listen(button, 'click', () => show(button.dataset.dockTab));
     listen(button, 'keydown', event => {
-      const tabs = [...host.querySelectorAll('[data-dock-tab]')], index = tabs.indexOf(button);
+      const tabs = [...host.querySelectorAll('[data-dock-tab]')].filter(tab => !tab.closest('[inert]')), index = tabs.indexOf(button);
       const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
         : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : null;
       if (next === null) return;

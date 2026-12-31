@@ -67,7 +67,7 @@ for(const [key,id]of Object.entries(KIT_MATERIALS)){
   assert.deepEqual(a,b);assert.equal(a[0],a[1]);assert.equal(a[1],a[2]);assert.ok(a.every(v=>v>=.94&&v<=1.06));
  }
 }
-const loaded=await loadKits(async url=>JSON.parse(readFileSync(url,'utf8'))),kits=loaded.kits,mix=defaultMix(kits);
+const loaded=await loadKits(async url=>url.pathname.endsWith('/api/house/twin/street-houses')?{copies:[]}:JSON.parse(readFileSync(url,'utf8'))),kits=loaded.kits,mix=defaultMix(kits);
 assert.deepEqual(loaded.problems,[]);assert.equal(kits.size,26);
 function kitFixtures(){return [...kits.values()].map(k=>{
  const record=structuredClone(input.fixtures.brick.records[0]);record.outline=[[-26,-18],[26,-18],[26,18],[-26,18]];record.front=0;
@@ -110,6 +110,17 @@ const templateOptions={kits,mix:[{kit:suburban.id,weight:1}],templates:templateM
 const templateLot=(id,p=T.templateFootprint(templateA))=>({...structuredClone(input.fixtures.plan.records[0]),id,outline:structuredClone(p),front:0});
 
 const {createHash:parityHash}=await import('node:crypto');
+regression('a plan fixed both ways can be selected, built and shrunk',()=>{
+ const template=structuredClone(templateA);template.fixed_axes=['x','y'];template.elastic={x:[],y:[]};delete template.stretch;delete template.max_stretch;
+ const options={kits,templates:new Map([[suburban.id,[template]]]),mix:[{kit:suburban.id,weight:1}],seed:39};
+ for(const scale of [1,.85]){
+  const lot=templateLot('fixed-both',T.templateFootprint(template).map(p=>p.map(v=>v*scale)));
+  const selected=houseTypes([lot],options),type=selected.types[0];
+  assert.equal(type.spec.template,template.id);assert.deepEqual(type.spec.delta,[0,0]);
+  assert.equal(typePlan(type).buildings[0].walls.length,template.plan.buildings[0].walls.length);
+  if(scale<1)assert.ok(selected.assign[lot.id].scale.some(v=>v<1));
+ }
+});
 regression('own style is byte-identical to HEAD',()=>{
  const r=templateLot('own-parity');
  const result=houseTypes([r],{kits,templates:templateMap,mix:[{kit:suburban.id,weight:1}],seed:39});
@@ -709,7 +720,7 @@ regression('kitColours preserves the old inline palette for fifty seeds',()=>{
 // Loader errors are isolated to a template; a usable kit remains available.
 {
  const k={...structuredClone(suburban),templates:['z_good','a_good','broken','missing','mismatch']};
- const loaded=await loadKits(async url=>{
+ const loaded=await loadKits(async url=>{if(url.pathname.endsWith('/api/house/twin/street-houses'))return {copies:[]};
   if(url.pathname.endsWith('/index.json'))return {version:1,kits:[k.id]};
   if(url.pathname.includes('/kits/'))return k;
   const id=url.pathname.split('/').at(-1).slice(0,-5);
@@ -1014,7 +1025,7 @@ for(const mirror of [0,1]){
 }
 const proceduralDutch=structuredClone(kits.get('dutch_colonial'));
 delete proceduralDutch.templates;
-const urls=[];const bad=await loadKits(async url=>{urls.push(url.href);if(url.pathname.endsWith('index.json'))return {version:1,kits:['second','bad','first']};if(url.pathname.endsWith('bad.json'))return {};return {...proceduralDutch,id:url.pathname.endsWith('first.json')?'first':'second'};});
+const urls=[];const bad=await loadKits(async url=>{if(url.pathname.endsWith('/api/house/twin/street-houses'))return {copies:[]};urls.push(url.href);if(url.pathname.endsWith('index.json'))return {version:1,kits:['second','bad','first']};if(url.pathname.endsWith('bad.json'))return {};return {...proceduralDutch,id:url.pathname.endsWith('first.json')?'first':'second'};});
 assert.deepEqual([...bad.kits.keys()],['second','first']);assert.equal(bad.problems.length,1);assert.ok(urls.every(u=>u.startsWith(file('static/twin/neighbourhood/kits/'))));
 const records=input.fixtures.plan.records,opts={kits,mix,seed:39,near:8,distance:r=>r.id===records.at(-1).id?-100:Math.hypot(...r.local.origin)};
 for(const tier of ['high','low']){
