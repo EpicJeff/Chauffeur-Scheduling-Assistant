@@ -97,8 +97,6 @@ GROUPS = [('again', list(AGAIN)), ('rooms', list(ROOMS)[:2]), ('rooms', list(ROO
 
 MOVERS = 8  # parts for the moved walls of the 42 plans
 # plan, wall that moves, by, wall to look at: an outside wall before and after.
-# The roof of the bungalow's dormer comes forward with the wall below, and its new
-# front hides the old one, which the far house then leaves out.
 BAKED = [('transitional_a', 'upper-w6', 2, 'upper-w6'), ('transitional_d', 'upper-w5', 2, 'upper-w5'), ('craftsman_b', 'upper-w0', 2, 'upper-w0'),
          ('shingle_cottage_b', 'upper-w2', 2, 'upper-w2'), ('shingle_cottage_b', 'upper-w2', -2, 'upper-w2'),
          ('foursquare_a', 'upper-w1', 2, 'front-dormer-w0'), ('bungalow_a', 'main-w0', -2, 'front-dormer-w0'),
@@ -131,15 +129,14 @@ let shown=0;
 for(const {base,edits}of input.sweep||[])await test(base.id,async()=>{
  const first=base.plan.buildings[0],shipped=input.bake&&await build(base);
  // The editor opens each outside wall with its siding where the street has it.
- // Half is enough: it cuts a wall under some dormer roofs a little lower. The
- // dormer of prairie_a is left out: it opens under another roof altogether.
+ // Half is enough: it cuts a wall under some dormer roofs a little lower.
  if(shipped){
   const o=structuredClone(edits[0].opened),b=o.buildings[0],bare=[];b.id=base.id;o.neighbourhoodType={id:base.id,template:base.id};
   const bake=await bakeType(o,kit,'high');let looked=0;
   try{
    const parts=nearParts(bake);
    for(const w of b.walls){
-    const v=first.walls.find(v=>v.id===w.id);if(!v?.exterior||!solid(v)||Math.abs(length(v)-length(w))>.5||base.id==='prairie_a'&&v.level==='front-dormer')continue;
+    const v=first.walls.find(v=>v.id===w.id);if(!v?.exterior||!solid(v)||Math.abs(length(v)-length(w))>.5)continue;
     const out=faces(first,v),n=right(v);
     for(const side of ['left','right'].filter(s=>out.includes(n.map(k=>Math.round(s==='right'?k:-k)).join())))for(const spot of columns(b,w)){
      const was=surface(shipped.near,v,side,spot),now=surface(parts,w,side,spot);if(was<.5)continue;
@@ -303,7 +300,7 @@ for(const {base,opened,moves,baked}of input.moves||[])for(const [wall,by,look]of
  const t=templateFromEdit(base,opened,moves.find(m=>m.wall===wall&&m.by===by).edited).template,house=await build(t),shipped=await build(base),rows=[];
  for(const kind of ['near','far']){const [was,now]=[[base,shipped],[t,house]].map(([t,h])=>{const b=t.plan.buildings[0];return outsideSurface(b,b.walls.find(w=>w.id===look),h[kind]);});rows.push([kind,was,now]);}
  console.log(`BAKED ${base.id} ${wall} ${by} ${look}: `+rows.map(([k,a,c])=>k+' '+a.toFixed(2)+' to '+c.toFixed(2)).join(', '));
- for(const [kind,was,now]of rows)if(kind==='near'||base.id!=='bungalow_a')assert.ok(was>.05&&now>was*.7,`${kind} ${look}: ${now.toFixed(2)}, was ${was.toFixed(2)}`);
+ for(const [kind,was,now]of rows)assert.ok(was>.05&&now>was*.7,`${kind} ${look}: ${now.toFixed(2)}, was ${was.toFixed(2)}`);
  assert.equal(t.plan.buildings[0].walls.find(w=>w.id===look).exterior,true);
 });
 """ + TAIL + "\nprocess.exitCode=failed?1:0;\n"

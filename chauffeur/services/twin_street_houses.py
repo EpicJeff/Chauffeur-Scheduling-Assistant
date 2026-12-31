@@ -425,9 +425,9 @@ def open_work(ident, source='work'):
             model, _ = twin_model_bridge.assemble(plan)
             if not saved:
                 model['buildings'][0]['name'] = plan_name(ident)
-            # Traced dormers wholly inside a shed plane have no hosted eave.
-            # The legacy bridge collapses their depth to zero. Preserve those
-            # authored planes as independently editable roofs in this workspace.
+            # A hosted cross gable cannot describe every traced dormer. Keep
+            # authored roofs independent when hosting changes their shape or
+            # level (including planes that collapse inside a shed roof).
             from services import twin_model_roofs
             for building in model['buildings']:
                 authored = next(b for b in plan['buildings'] if b['id'] == building['id'])
@@ -435,9 +435,16 @@ def open_work(ident, source='work'):
                 roofs = {r['id']: r for r in building['roofs']}
                 for dormer in list(building.get('dormers', [])):
                     flat = twin_model_bridge._dormer_sections(dormer, roofs.get(dormer.get('roof')))
-                    if flat and all(s['rect'][0] < s['rect'][2] and s['rect'][1] < s['rect'][3] for s in flat):
-                        continue
                     section = sections.get(dormer['id'])
+                    if section and any(
+                        s.get('kind') == section.get('kind')
+                        and s.get('level') == section.get('level')
+                        and s['rect'][0] < s['rect'][2] and s['rect'][1] < s['rect'][3]
+                        and all(abs(a - b) <= .35 for a, b in zip(
+                            s['rect'] + [s['plate']], section['rect'] + [section['plate']]))
+                        for s in flat
+                    ):
+                        continue
                     if section:
                         building['roofs'].append(twin_model_roofs.from_section(section))
                         building['dormers'].remove(dormer)
