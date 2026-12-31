@@ -541,6 +541,15 @@ def delete(asset_id):
         places = twin_objects.placements(twin_store.current_model(), asset_id)
         if places:
             raise ValueError('Remove its placements first: ' + '; '.join(places))
+        from services.twin_street_houses import workspace
+        if workspace.get():
+            # A workspace cannot inspect the household's references. Keep
+            # shared asset bytes available to that house and its undo history.
+            entry = get(asset_id)
+            entry['archived'] = True
+            entry['revision'] = entry.get('revision', 0) + 1
+            (root() / asset_id / META).write_text(json.dumps(entry), encoding='utf-8')
+            return
         # Undo/old rounds retain referenced assets too, so a timeline revert works.
         state = twin_store._state()
         for row in state.get('rounds', []):

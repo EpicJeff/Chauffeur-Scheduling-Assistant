@@ -1340,6 +1340,10 @@ async def _auth_guard(conn: HTTPConnection):
     # audit says what it saw, and so a method-specific rule can never silently
     # capture a handshake.
     method = conn.scope.get('method') or 'WEBSOCKET'
+    from services.twin_street_houses import workspace
+    from services.twin_street_scope import allowed, MESSAGE
+    if workspace.get() and not allowed(method, path):
+        raise HTTPException(status_code=409, detail=MESSAGE)
     verdict = _auth.check_request(method, path, conn.headers, conn.query_params)
     if not verdict:
         return
@@ -1570,7 +1574,7 @@ async def add_no_cache_headers(request: Request, call_next):
             and response.headers.get('Cache-Control') == 'private, max-age=86400'):
         return response
     if (request.url.path.startswith(tuple('/api/house/twin/' + part + '/'
-                                          for part in ('materials', 'imports', 'library', 'kit')))
+                                          for part in ('materials', 'imports', 'library', 'kit', 'street-houses')))
             and response.status_code in (200, 206, 304)
             and response.headers.get('Cache-Control') in ('private, no-cache',
                                                           'private, max-age=31536000, immutable')):
@@ -7884,6 +7888,10 @@ def _house_twin_revision(settings, round_id, *, draft=False):
     from services import twin_store, twin_site, twin_stage, twin_neighbourhood, twin_looks, twin_baked, storage
     def fingerprint(value):
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()[:20]
+    from services.twin_street_houses import workspace
+    if workspace.get():
+        return {'round': round_id, 'bake': None, 'baked': None, 'kit_id': 'modern_farmhouse',
+                'site': None, 'neighbourhood': None, 'looks': None, 'stage': None}
     row = twin_store._state(settings)
     site = twin_site.site(lot=(row.get('place') or {}).get('lot', {}), settings=settings)
     return {'round': round_id, 'bake': None if draft else twin_store.published_bake_key(),
@@ -8214,6 +8222,59 @@ def house_twin_glance(request: Request, panel_id: str | None = None):
 def house_twin_stage():
     from services import twin_stage
     return twin_stage.read()
+
+
+
+def _street_call(operation, *args):
+    from services import twin_store
+    try:
+        return operation(*args)
+    except twin_store.StaleRound as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except (ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get('/api/house/street-houses')
+def street_houses_list():
+    from services import twin_street_houses as street
+    return _street_call(street.list_plans)
+
+
+@app.post('/api/house/street-houses/{id}/open')
+def street_houses_open(id: str, body: dict = Body(default={})):
+    from services import twin_street_houses as street
+    return _street_call(street.open_work, id, body.get('from', 'work'))
+
+
+@app.put('/api/house/street-houses/{id}')
+def street_houses_save(id: str, body: dict = Body(default={})):
+    from services import twin_street_houses as street
+    return _street_call(street.save_copy, id, body)
+
+
+@app.delete('/api/house/street-houses/{id}')
+def street_houses_delete(id: str):
+    from services import twin_street_houses as street
+    return _street_call(street.delete, id)
+
+
+@app.get('/api/house/twin/street-houses')
+def street_houses_copies():
+    from services import twin_street_houses as street
+    return street.copies()
+
+
+@app.get('/api/house/twin/street-houses/{id}/{rev}.bin')
+def street_houses_light(id: str, rev: str):
+    from services import twin_street_houses as street
+    try:
+        with street.store.LIFECYCLE:
+            data = street.light_path(id, rev).read_bytes()
+    except (ValueError, OSError, KeyError):
+        raise HTTPException(status_code=404, detail='No such street house revision.')
+    return Response(data, media_type='application/octet-stream',
+                    headers={'Cache-Control': 'private, max-age=31536000, immutable'})
 
 
 @app.get('/api/house/twin/neighbourhood')
@@ -10680,6 +10741,15 @@ def house_editor_state(have_round: int | None = None):
     from services import twin_bakes, twin_build, twin_cost, twin_store, twin_site, twin_stage
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE:
+        from services.twin_street_houses import workspace
+        if workspace.get():
+            current_round = twin_store.current_id()
+            return {'plan': twin_store.current(), 'model': twin_store.current_model(),
+                    'rounds': twin_store.rounds(), 'site': twin_site.site(),
+                    'stage': twin_stage.read(), 'cost': {'total': 0, 'blocking': None, 'estimate': None},
+                    'build': None, 'bake': None, 'current_round': current_round,
+                    'published': {'round': None, 'key': None, 'matches': False, 'lighting': None},
+                    'lighting': twin_store.round_lighting(current_round)}
         latest = twin_build.latest()
         current_round = twin_store.current_id()
         house = ({'plan': twin_store.current(), 'model': twin_store.current_model()}
@@ -28231,3 +28301,8 @@ def backfill_wikidata():
                 count += 1
                 
     return {"status": "success", "trips_updated": count}
+
+
+# Added last: the street path must be removed before auth, compression and caching.
+from services.twin_street_scope import StreetScopeMiddleware
+app.add_middleware(StreetScopeMiddleware)

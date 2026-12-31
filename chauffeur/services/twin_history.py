@@ -14,6 +14,9 @@ def _mark_cleaned(row):
 
 
 def start_session(member):
+    from services.twin_street_houses import workspace
+    if workspace.get():
+        return {'cleaned': 0, 'saved': None}
     with store.LIFECYCLE, store._LOCK:
         row = store._state()
         model = store.current_model()

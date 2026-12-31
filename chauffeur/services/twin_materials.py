@@ -679,7 +679,7 @@ def uses(material_id) -> dict:
                           for state in steps['undo'] + steps['redo']
                           for entry in state.get('materials', {}).values())
     for row in twin_store.rounds():
-        document = _read(Path(twin_store.DATA_DIR) / 'rounds' / f"{row['id']}.json")
+        document = _read(twin_store.rounds_root() / f"{row['id']}.json")
         if _labels(document, material_id):
             history = True
             break
@@ -687,7 +687,8 @@ def uses(material_id) -> dict:
         from services import twin_house_saves
     except ImportError:
         twin_house_saves = None
-    if twin_house_saves and not history:
+    from services.twin_street_houses import workspace
+    if twin_house_saves and not history and not workspace.get():
         for path in (Path(twin_store.DATA_DIR) / 'houses').glob('*.json'):
             if _labels(_read(path).get('model'), material_id):
                 history = True
@@ -701,6 +702,11 @@ def delete(material_id, actor) -> dict:
     with twin_store.LIFECYCLE, twin_store._LOCK, _lock(material_id):
         previous = require_editable(material_id)
         references = uses(material_id)
+        from services.twin_street_houses import workspace
+        if workspace.get():
+            # Other houses may still reference shared bytes. Archive rather
+            # than reading their private models to decide whether to purge.
+            references['history'] = True
         if references['current']:
             labels = references['current']
             grouped = [f'{label} ({count})' for label, count in Counter(labels).items()]

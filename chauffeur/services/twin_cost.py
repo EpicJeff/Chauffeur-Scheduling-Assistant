@@ -94,7 +94,8 @@ def estimate_gable_trace(photos: int) -> float:
 
 
 def _state():
-    row = deepcopy(storage.get_settings().get('house_twin_cost') or {})
+    from services.twin_street_houses import workspace
+    row = {} if workspace.get() else deepcopy(storage.get_settings().get('house_twin_cost') or {})
     row.setdefault('entries', [])
     row.setdefault('acknowledged', [])
     row.setdefault('archived', [])

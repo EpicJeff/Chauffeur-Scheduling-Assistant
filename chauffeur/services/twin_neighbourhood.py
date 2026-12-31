@@ -559,7 +559,7 @@ def save_shift(body):
 
 def revision():
     """No network, plan reads or fetches from the existing revision poll."""
-    from services import twin_neighbourhood_colours
+    from services import twin_neighbourhood_colours, twin_street_houses
     colour_stamp = twin_neighbourhood_colours.revision()
     home,_,key,_ = _context()
     with _lock:
@@ -568,5 +568,5 @@ def revision():
         if raw_stamp is None:
             raw = _load(_path('raw'))
             raw_stamp = raw.get('stamp') if raw.get('key')==key else None
-        return _hash([colour_stamp,_load(_path('woods')),key,raw_stamp,_load(_path('style')).get('stamp'),
+        return _hash([twin_street_houses.revision(),colour_stamp,_load(_path('woods')),key,raw_stamp,_load(_path('style')).get('stamp'),
                       state.get('shift_ft',[0,0]),state.get('attempted_at'),state.get('status'),_active])[:20]
