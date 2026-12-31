@@ -16,15 +16,18 @@ const views=cookViews(v,plan,{frame:async()=>{frames++;if(fades)fades--;}});
 assert.deepEqual(views.map(x=>x.name),['overview','main-floor','kitchen']);
 for(const view of views){await view.show();assert.equal(fades,0);assert.equal(view.camera.position,v.camera.position);assert(!('minAzimuthAngle' in view.limits));}
 assert(frames>=9);assert.equal(draws,3);assert.equal(targets[0].level,'house');assert.equal(targets[1].floor,'f');assert.equal(targets[2].room,'r');
+let slept=0;
 async function job({reason,abortPhase,fail=false}={}){
  let releases=0,clock,mode,steps=[],uploads=[],t=0,cooked=0,begin=0;
  const abort=new AbortController(), files=new Map([['a',new Uint8Array([1])],['b',new Uint8Array([2])],['c',new Uint8Array([3])]]);
  const view={ready:true,setClock:x=>clock=x,live:{setMode:x=>mode=x},bakedViewer:{status:()=>reason?{state:'low',step:reason}:{state:'ready'},settled:()=>true,cookSource:()=>({})}};
- const promise=runCookedJob({prepare:async()=>({view,house:{site:{timezone:'UTC'},plan}}),
+ const promise=runCookedJob({prepare:async()=>({view,house:{site:{timezone:'UTC'},plan,round:7}}),
  report:async x=>{steps.push(x.phase);if(x.phase===abortPhase)abort.abort();},signal:abort.signal,
- beginCommit:async()=>{begin++;return true;},release:()=>releases++,now:()=>t,sleep:async()=>{t+=1000;},
+ beginCommit:async()=>{begin++;return true;},release:()=>releases++,now:()=>t,sleep:async()=>{t+=1000;slept++;},
  views:()=>['overview','main-floor','kitchen'].map(name=>({name,show:async()=>{},camera:{},limits:{}})),
- cook:async({views})=>{cooked++;for(const v of views)await v.show();return {files:{cook:{key:'key'},files}};},
+ cook:async({views,round,pause})=>{cooked++;assert.equal(round,7);
+  // Yields by time spent. A timer for every small step made a cook many times slower.
+  const before=slept;for(let i=0;i<1000;i++)await pause();assert.equal(slept,before);for(const v of views)await v.show();return {files:{cook:{key:'key'},files}};},
  api:async(path)=>{uploads.push(path);return new Response('',{status:fail?400:200});}});
  let result,error;try{result=await promise;}catch(e){error=e;}
  assert.equal(releases,1);

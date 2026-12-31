@@ -5244,7 +5244,7 @@ const key='a'.repeat(32);
 const manifest={version:1,key,inputs:key,layout:'fixture',page:64,pages:1,vertexPages:0,models:[],points:null,
  layers:[{id:'lamp',kind:'lamp',lamp:'invented',scale:1,tiles:[0],columns:1,bytes:100}]};
 const cameraData={position:[0,0,4],target:[0,0,0],up:[0,1,0],fov:38,near:.1,far:100};
-async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMappingExposure:1,outputColorSpace:THREE.SRGBColorSpace},sum={texture:null},includeLow=false) {
+async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMappingExposure:1,outputColorSpace:THREE.SRGBColorSpace},sum={texture:null},includeLow=false,includePanel=false) {
  const host=new THREE.Scene();host.background=new THREE.Color(.1,.1,.1);
  const geometry=new THREE.PlaneGeometry(2,2);
  geometry.setAttribute('uv3',geometry.attributes.uv.clone());
@@ -5261,6 +5261,14 @@ async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMap
  const depth={mesh:depthMesh,saved:geometry.index.array,rows};
  const plant=new THREE.InstancedMesh(new THREE.PlaneGeometry(.2,.2),new THREE.MeshBasicMaterial({color:0x448844}),2);
  plant.name='two plants';plant.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-1.3,-.8,0));plant.setMatrixAt(1,new THREE.Matrix4().makeTranslation(1.3,-.8,0));host.add(plant);
+ const panelPieces=[];
+ if(includePanel) {
+  const picture=new THREE.DataTexture(new Uint8Array(Array.from({length:4},()=>[80,130,90,255]).flat()),2,2);picture.needsUpdate=true;
+  const furniture=new THREE.Mesh(new THREE.PlaneGeometry(.5,.5),new THREE.MeshBasicMaterial({map:picture}));
+  furniture.name='invented furniture';furniture.userData.modelRecord=true;host.add(furniture);panelPieces.push(furniture);
+  const lawn=new THREE.Mesh(new THREE.PlaneGeometry(.5,.5),new THREE.MeshBasicMaterial({name:'lawn',map:picture}));
+  lawn.name='invented lawn';lawn.userData.yardPart='lawn';host.add(lawn);panelPieces.push(lawn);
+ }
  const lowPieces=[];
  if(includeLow) {
   const pane=new THREE.MeshStandardMaterial({color:0x88bbff,transparent:true,opacity:.3,roughness:.1,depthWrite:false});
@@ -5276,7 +5284,7 @@ async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMap
  const haze=installStageHaze(host,{horizon:()=>new THREE.Color(.5,.3,.6)});haze.set({centre:[0,0],radius:1});haze.prepare(host);
  host.onBeforeRender({getRenderTarget:()=>null,toneMappingExposure:renderer.toneMappingExposure});
  const look=daylightLook({look:{sun:0,ambient:0}});
- const source={frame:{color:[batch],depth:[depth],plantNodes:[plant],nodes:[room]},baked:key,round:1,scene:host,renderer,look,
+ const source={frame:{color:[batch],depth:[depth],plantNodes:[plant],nodes:[room,...panelPieces]},baked:key,round:1,scene:host,renderer,look,
  lamps:[{id:'lamp',members:['invented'],name:'Room lamp',on:true,rgb:[1,.8,.6],onRgb:[1,.8,.6],glow:{rgb:[1,.8,.6],level:1}}],
  day:{cookSource:()=>({current:{sun:{rgb:[0,0,0]}},cache:null})},reflections:{texture:null},
  beforeRender(){host.updateMatrixWorld(true);}};

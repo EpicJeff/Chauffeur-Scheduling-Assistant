@@ -24,6 +24,7 @@ const {existsSync}=await import('node:fs');const graph=new Set();
 function visit(url){if(graph.has(url))return;graph.add(url);assert(!/\/(twin_view|twin_generator|plan_watch|import_loaders)\.js$|\/editor\//.test(url),url);
  for(const m of readFileSync(new URL(url),'utf8').matchAll(/(?:from\s*|import\s*)['"]([^'"]+)['"]/g))if(m[1].startsWith('.')){const child=new URL(m[1],url);if(existsSync(child))visit(child.href);}}
 visit(file('static/twin/cooked/viewer.js'));
+assert(graph.has(file('static/twin/panel_test.js')));
 assert.equal((readFileSync(new URL(file('static/twin/viewer_start.js')),'utf8').match(/from ['"]/g)||[]).length,1);
 const f=await fixture();let active=0,peak=0,progress=[];
 const request=async path=>{
@@ -64,17 +65,22 @@ registerHooks({resolve(spec,ctx,next){
    setSky(){},setFill(){},setSun(){},setLamp(...v){globalThis.sumCounters.lamps.push(v);left=2;},
    step(){globalThis.sumCounters.steps++;left=Math.max(0,left-1);return !!left;},stats:()=>({graphicsBytes:{}}),
    dispose(){globalThis.sumCounters.disposed++;}};}`)};
+ if(ctx.parentURL?.endsWith('/cooked/viewer.js')&&spec==='./sky.js')return {shortCircuit:true,url:data(`
+  import {rebuildSky as real} from '${file('static/twin/cooked/sky.js')}';
+  export const rebuildSky=(...args)=>globalThis.starFixture?Promise.resolve({background:null,object:new (globalThis.RealGroup)(),ready:Promise.resolve(),frame(){},dispose(){}}):real(...args);`)};
  if(ctx.parentURL?.endsWith('/cooked/viewer.js')&&spec==='../baked/tile_store.js')return {shortCircuit:true,url:data('export const createTileStore=()=>({dispose(){}});')};
  return next(spec,ctx);
 }});
-globalThis.supportedFlag=true;globalThis.sumCounters=counters;
+globalThis.supportedFlag=true;globalThis.sumCounters=counters;globalThis.RealGroup=THREE.Group;
 globalThis.Renderer.prototype.compileAsync=()=>Promise.resolve();
 const originalRender=globalThis.Renderer.prototype.render;
 globalThis.Renderer.prototype.render=function(...args){
+ this.drawnFrames=(this.drawnFrames || 0)+1;
  originalRender.apply(this,args);this.info.memory={geometries:0,textures:0};this.info.programs=[];
 };
 const {plainLoad}=await import(file('tests/cooked_helpers.js'));
-const {mountCooked,bootCooked}=await import(file('static/twin/cooked/viewer.js'));
+const {mountCooked,bootCooked,lampLabel}=await import(file('static/twin/cooked/viewer.js'));
+assert.equal(lampLabel('light.porch_left, light.porch_right'),'Porch left, Porch right');assert.equal(lampLabel('Reading light'),'Reading light');
 const {mountTierMenu}=await import(file('static/twin/quality_menu.js'));
 const {messages}=await import(file('static/twin/cooked/loader.js'));
 """ + FIXTURE + r"""
@@ -95,11 +101,28 @@ assert.equal(counters.disposed,1);handle.dispose();assert.equal(counters.dispose
 for(const kind of ['absent','damaged','light','unsupported']){
  globalThis.supportedFlag=kind!=='unsupported';
  const request=async path=>kind==='absent'?new Response('',{status:404}):kind==='damaged'?Response.json({}):kind==='light'&&path.startsWith('api/house/baked/')?new Response('',{status:404}):response(path);
- const view=mountCooked(el,{api:request,base:'http://test/',load:plainLoad});await assert.rejects(view.ready,e=>e.message===messages[kind]);
+ let failedBody;const failurePanel={id:'f'.repeat(32),text:{},save:async data=>{failedBody=data;}};
+ const view=mountCooked(el,{api:request,base:'http://test/',load:plainLoad,panel:failurePanel});await assert.rejects(view.ready,e=>e.message===messages[kind]);
+ await view.panelTest.saved;assert.equal(failedBody.failure_code,'cooked-not-shown');assert.equal(failedBody.state,'failed');
+ console.log('VALIDATE_RUN:'+JSON.stringify(failedBody));
  document.getElementById('twin-quality-menu').hidden=true;
  const unmenu=mountTierMenu('cooked','cooked');const toggle=document.getElementById('twin-tier');click(toggle);
  assert(!document.getElementById('twin-quality-menu').hidden);assert.equal(toggle.disabled,false);unmenu();view.dispose();
 }
+globalThis.starFixture=true;globalThis.supportedFlag=true;
+const starLoad=async args=>{const value=await plainLoad(args);value.scene.light.sky={stars:{visible:true}};return value;};
+const stars=mountCooked(el,{api:response,base:'http://test/',load:starLoad});await stars.ready;
+for(let i=0;i<3;i++){await new Promise(r=>setTimeout(r,20));assert(stars.settled(),'twinkle-only pending RAF is settled');tick();assert(stars.settled());}
+stars.dispose();globalThis.starFixture=false;
+// The mounted panel requests another frame even with a still camera and no sky.
+let lastBody;const panel={id:'e'.repeat(32),text:{},save:async data=>{lastBody=data;}};
+const measured=mountCooked(el,{api:response,base:'http://test/',load:plainLoad,panel});await measured.ready;
+const frameStart=measured.renderer.drawnFrames;
+for(let i=0;i<6;i++){tick();await Promise.resolve();}
+assert.equal(measured.renderer.drawnFrames-frameStart,6,'still panel stage draws on every display tick');
+assert(measured.panelTest && !measured.panelTest.done);await measured.panelTest.stop();await measured.panelTest.saved;
+console.log('VALIDATE_RUN:'+JSON.stringify(lastBody));
+assert.equal(lastBody.tier,'cooked');assert(lastBody.cooked.key.length===12);measured.dispose();
 console.log('PASS mount, lamp changes, settled idle, saved limits, lost context and all failure messages with usable menu');
 """
 
@@ -108,5 +131,10 @@ if __name__ == '__main__':
     from twin_editor_dom import PRELUDE, run_node
     from test_twin_baked_layout_js import ROOT
     code, output = run_node(PRELUDE + LIFECYCLE, {'root': ROOT.as_posix()}, timeout=90)
-    print(output, end='')
+    print('\n'.join(line for line in output.splitlines() if not line.startswith('VALIDATE_RUN:')))
     assert code == 0
+    import json
+    from services.twin_panel_tests import validate
+    for line in output.splitlines():
+        if line.startswith('VALIDATE_RUN:'):
+            validate(json.loads(line.partition(':')[2]))

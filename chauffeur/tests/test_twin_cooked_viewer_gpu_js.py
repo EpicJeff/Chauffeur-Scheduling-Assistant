@@ -71,6 +71,19 @@ try {
   const end=performance.now()+30000;while(!cooked.settled()){if(performance.now()>end)throw Error('cooked lamp timeout');await new Promise(r=>setTimeout(r,16));}
   await compare();
  }
+ // Diagnostic variants are compiled before their warm-up. No new linked
+ // program may appear while their measured frames draw.
+ const {createCookedStages}=await import('/static/twin/cooked/panel_stages.js');
+ const enter=createCookedStages(cooked);
+ for(const name of ['no-reflections','no-textures']) {
+  const undo=[],stage=await enter(name,{defer:f=>undo.push(f)});
+  stage.beforeDraw();cooked.renderer.render(cooked.scene,cooked.camera);stage.afterDraw();
+  const programs=cooked.renderer.info.programs.length;
+  for(let i=0;i<5;i++){stage.frame(i*16);stage.beforeDraw();cooked.renderer.render(cooked.scene,cooked.camera);stage.afterDraw();}
+  if(cooked.renderer.info.programs.length!==programs)throw Error(name+' compiled inside the measured window');
+  undo.reverse().forEach(f=>f());
+ }
+ await compare();
  const before=cooked.stats();cooked.dispose();sum.dispose();live.dispose();
  if(cooked.renderer.info.memory.geometries||cooked.renderer.info.memory.textures||cooked.renderer.info.programs.length)throw Error('Cooked GPU resources leaked');
  window.result={ok:true,before};

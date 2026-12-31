@@ -428,6 +428,8 @@ def test_launch_code_cookie_scope_and_identity_precedence():
         page = c.client.get('/house/twin/bake-runner', params={'runner_code': code})
         assert page.status_code == 200, page.text
         assert 'runner-status' in page.text and 'runner-scene' in page.text
+        # A cook mounts the lamp layer, which needs somewhere to put its buttons.
+        assert '<div id="twin-controls" hidden></div>' in page.text
         assert token not in page.text
         assert 'HttpOnly' in page.headers['set-cookie']
         assert 'Path=/' in page.headers['set-cookie']

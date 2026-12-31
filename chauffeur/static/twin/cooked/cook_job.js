@@ -1,4 +1,5 @@
 import {cookViews} from './cook_views.js';
+import {loadingPause} from '../loading_budget.js';
 
 const lightNeeded = new Set(['empty','stale','absent','no-bake','not-found','source-changed','receivers-missing',
     'receivers-changed','models-missing','lamps-missing']);
@@ -61,8 +62,11 @@ export async function runCookedJob({prepare, report, signal, beginCommit, api, r
         const savedViews = views(view, house.plan, {signal, now}).map(entry => ({name:entry.name,
             async show() {await phase('write', ++count, 3); await entry.show();},
             get camera() {return entry.camera;}, get limits() {return entry.limits;}}));
-        result = await cook({viewer:view.bakedViewer, views:savedViews,
-            pause: async () => {signal.throwIfAborted(); await sleep(0);},
+        // A timer wait on every small step lets the page draw the whole house each
+        // time and makes a cook many times slower: yield by time spent instead.
+        const breathe = loadingPause();
+        result = await cook({viewer:view.bakedViewer, views:savedViews, round:house.round,
+            pause: async () => {signal.throwIfAborted(); await breathe();},
             onStep: () => signal.throwIfAborted()});
         signal.throwIfAborted();
         if (!await beginCommit()) return {};

@@ -4720,7 +4720,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       panelTestNotice(el, stoppedMessage);
     }
     if (viewer && !editor && !recovery.panelStopped && search.get('paneltest') === '1') {
-      const {mountPanelTest} = await import('./panel_test.js');
+      const {mountPanelTest} = await import('./panel_live_stages.js');
       view.panelTest = mountPanelTest(el, view, async data => {
         const halt = new AbortController(), timer = setTimeout(() => halt.abort(), 8000);
         try {

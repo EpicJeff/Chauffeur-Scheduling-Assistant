@@ -1,4 +1,9 @@
+import {createPanelTest, createGpuTimer, panelTestNotice} from '../panel_test.js';
+import {createCookedStages, COOKED_STAGES} from './panel_stages.js';
+import {createBlockRecorder} from '../panel_blocks.js';
+import {createBakedRecovery, stoppedMessage} from '../baked_recovery.js';
 import * as THREE from 'three';
+import {uploadDraws} from './upload.js';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {mountTierMenu} from '../quality_menu.js';
 import {QUALITY_STORAGE} from '../twin_tiers.js';
@@ -44,13 +49,17 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
     const depth = new THREE.Group(); depth.name = 'Baked depth pass'; depth.renderOrder = -Infinity; scene.add(depth);
     const rows = [], geometries = new Set(), diffusers = [];
     for (const draw of saved.draws) {
+        const variantCache = new Map();
         const variants = draw.show.map(shown => {
             if (!shown) return null;
-            const geometry = new THREE.BufferGeometry(); geometries.add(geometry);
+            const key=JSON.stringify(shown.index);
+            let geometry=variantCache.get(key);
+            if (!geometry) {geometry = new THREE.BufferGeometry(); geometries.add(geometry); variantCache.set(key,geometry);
             for (const [name, attr] of Object.entries(attributes[draw.geometry])) geometry.setAttribute(name, attr);
             if (shown.index) geometry.setIndex(new THREE.BufferAttribute(readArray(shown.index, files), 1));
             // Bounds are shared by all index variants. Slice the scan below.
             geometry.boundingSphere = attributes[draw.geometry].position._cookedSphere;
+            }
             return {geometry, material:materials[shown.material]};
         });
         for (const row of draw.diffusers ?? []) diffusers.push({...row, base:readArray(row.base,files), attribute:attributes[draw.geometry].color});
@@ -73,7 +82,7 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
         mesh.name = draw.name; mesh.layers.mask = draw.layers; mesh.renderOrder = draw.renderOrder;
         mesh.matrixAutoUpdate = false; mesh.matrix.fromArray(draw.matrix);
         (draw.pass === 'depth' ? depth : scene).add(mesh);
-        rows.push({mesh, variants, pass:draw.pass, bulb:draw.bulb}); await pause();
+        rows.push({mesh, variants, pass:draw.pass, bulb:draw.bulb, kinds:draw.kinds}); await pause();
     }
     let shownView = 0, unlit = new Set();
     const isShown = row => !!row.variants[shownView] && !unlit.has(row.bulb);
@@ -92,13 +101,14 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
     }};
 }
 
-export function mountCooked(el, {api:request = api, base:root = base, signal, load = loadCooked} = {}) {
+export function mountCooked(el, {api:request = api, base:root = base, signal, load = loadCooked, panel = null} = {}) {
     const started = performance.now(), lifetime = new AbortController();
     const status = text => {const node = document.getElementById('twin-status'); if (node) {node.textContent = text; node.hidden = !text;}};
     let disposed = false, failed = false, dirty = true, pending = 0, starTimer, draws, textures = [], materials = [],
-        sum, sumLoop, orbiting = false, store, sun, reflections, glow, sky, lamps, loaded, compileMs = 0, fetchMs = 0, sumMs = 0, uploadMs = 0, loadMs = 0, longestStallMs = 0, longestStallIn = '', phase = 'fetch';
+        sum, sumLoop, orbiting = false, store, sun, reflections, glow, sky, lamps, loaded, compileMs = 0, fetchMs = 0, sumMs = 0, uploadMs = 0, loadMs = 0, longestStallMs = 0, longestStallIn = '', phase = 'fetch', manifest, panelTest, cookedStats;
     const renderer = new THREE.WebGLRenderer({antialias:true});
     configureHouseRenderer(renderer);
+    const blockRecorder=panel ? createBlockRecorder(renderer.getContext()) : null;
     renderer.shadowMap.enabled = false;
     renderer.domElement.style.visibility = 'hidden'; el.appendChild(renderer.domElement);
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
@@ -125,7 +135,7 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
     function check() {lifetime.signal.throwIfAborted(); if (failed) throw cookedError('lost');}
     function fail(error) {
         if (disposed) return;
-        failed = true; cancelAnimationFrame(pending); pending = 0; clearTimeout(starTimer);
+        if (error.code !== 'lost') void panelTest?.failLoad(); failed = true; cancelAnimationFrame(pending); pending = 0; clearTimeout(starTimer);
         status(error.code ? error.message : messages.damaged);
         document.querySelectorAll('#twin-cooked-controls button').forEach(b => {b.disabled = true;});
         dispose();
@@ -138,7 +148,11 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
         pending = 0; if (disposed || failed) return;
         try {
             const at = performance.now();
-            if (dirty) {dirty = false; draw();}
+            panelTest?.beforeFrame(at);
+            const drawn=handle.readyState && (dirty || !!sky || !!(panelTest && !panelTest.done));
+            if (drawn) {panelTest?.beforeDraw(); dirty = false; try {draw();} finally {panelTest?.afterDraw();}}
+            panelTest?.afterFrame(at,performance.now()-at,drawn);
+            if (panelTest && !panelTest.done) render(false);
             record(performance.now() - at, 'draw');
         } catch (error) {fail(error);}
     }
@@ -197,17 +211,31 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
         loaded?.release?.();
     }
     function dispose() {
-        if (disposed) return; disposed = true; lifetime.abort();
+        if (disposed) return;
+        if (panelTest && !panelTest.done) void panelTest.stop();
+        disposed = true; lifetime.abort(); blockRecorder?.restore();
         cancelAnimationFrame(pending); clearTimeout(starTimer); clearInterval(stallProbe); observer.disconnect();
         controls.dispose(); releaseResources();
         renderer.dispose(); renderer.domElement.remove();
         signal?.removeEventListener('abort', dispose);
     }
     const observer = new ResizeObserver(resize); observer.observe(el);
-    const handle = {ready:null, readyState:false, settled:() => handle.readyState && !failed && !!sum?.settled && !pending,
+    const handle = {ready:null, readyState:false, settled:() => handle.readyState && !failed && !disposed && !!sum?.settled && !dirty,
         views:[], view:null, camera, controls, renderer, scene, lamps:[], key:null, go, render,
-        setLamps(list) {check(); lamps.setLamps(list); draws.setBulbs(lamps.bulbs); render();
+        get lightRevision() {return (sum?.stats().tilesRebuilt ?? 0)
+            + (glow?.mesh.geometry.attributes.iColor?.data.version ?? 0)
+            + (draws?.diffusers.reduce((n,row)=>n+row.attribute.version,0) ?? 0);},
+        get skyObject() {return sky?.object;},
+        async waitForLight() {await sumLoop.run();}, get saved() {return loaded?.scene;},
+        get draws() {return draws;}, get textures() {return textures;}, get panelTest() {return panelTest;},
+        get failed() {return failed;},
+        buildMaterial(data, maps) {return rebuildMaterial(data,{textures:maps,bindings:loaded.scene.bindings,sum,manifest,reflections,placeGroup:reflections?.placeGroup});},
+        async compile() {if(renderer.compileAsync) await renderer.compileAsync(scene,camera); else renderer.compile(scene,camera);},
+        setLamps(list) {check(); lamps.setLamps(list);
+            draws.setBulbs(lamps.bulbs); render();
             sumLoop.run().catch(error => {if (!disposed) fail(error);});}, dispose,
+        frameStats() {return {drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,
+            baked:{sum:sum?.stats() ?? null}};},
         stats() {
             const arrays = new Set(); let bufferBytes = sum?.stats().graphicsBytes.instanceBuffers ?? 0;
             for (const g of draws?.geometries ?? []) for (const a of [...Object.values(g.attributes), g.index].filter(Boolean)) arrays.add(a.array);
@@ -221,6 +249,25 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
                 textures:renderer.info.memory.textures, textureBytes:textureBytes(), bufferBytes,
                 loadMs, fetchMs, sumMs, uploadMs, compileMs, longestStallMs, longestStallIn, files:loaded?.cook.files.length ?? 0, bytes:loaded?.bytes ?? 0};
         }};
+    if (panel) {
+        const cooked=()=>{
+            if (!handle.readyState) return null;
+            if (cookedStats) return cookedStats;
+            const s=handle.stats();
+            return cookedStats={key:handle.key.slice(0,12),files:s.files,bytes:s.bytes,fetch_ms:s.fetchMs,sum_ms:s.sumMs,
+                upload_ms:s.uploadMs,compile_ms:s.compileMs,longest_stall_ms:s.longestStallMs,longest_stall_in:s.longestStallIn,
+                programs:s.programs,geometries:s.geometries,textures:s.textures,texture_bytes:s.textureBytes,buffer_bytes:s.bufferBytes};
+        };
+        let gpu=null;
+        try {const gl=renderer.getContext(),ext=gl.getExtension('WEBGL_debug_renderer_info');
+            if (ext) gpu=gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);} catch {}
+        panelTest=createPanelTest({gpu,id:panel.id,tier:'cooked',plantCards:'baked',stages:COOKED_STAGES,canvas:renderer.domElement,text:panel.text,
+            ready:()=>handle.readyState,settled:()=>handle.settled(),unavailable:()=>failed,
+            lightingState:()=>failed?'failed':handle.readyState?'ready':'loading',stats:()=>handle.frameStats(),
+            lightingWaits:()=>handle.readyState?[]:['house'],enter:createCookedStages(handle),save:panel.save,
+            cooked,blockRecorder,gpuTimer:()=>createGpuTimer(renderer.getContext())});
+        render(false);
+    }
     controls.addEventListener('start', () => {orbiting = true;});
     controls.addEventListener('end', () => {orbiting = false; sumLoop?.changed();});
     controls.addEventListener('change', () => {if (handle.readyState) render();});
@@ -235,7 +282,7 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
             if (!light.sum || light.sum.baked !== loaded.cook.baked) throw cookedError('damaged');
             const reply = await request(`api/house/baked/${encodeURIComponent(light.sum.baked)}`, {signal:lifetime.signal});
             if (!reply.ok) throw cookedError('light');
-            const manifest = validateBaked(await reply.json());
+            manifest = validateBaked(await reply.json());
             if (manifest.key !== light.sum.baked) throw cookedError('light');
             if (!lightSumSupported(renderer, manifest).ok) throw cookedError('unsupported');
             const input = {files:loaded.files, readArray:loaded.readArray};
@@ -287,42 +334,13 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
                 for (const value of Object.values(node.material ?? {})) if (value?.isTexture) uploads.add(value);
                 for (const u of Object.values(node.material?.uniforms ?? {})) if (u.value?.isTexture) uploads.add(u.value);
             });
-            for (const texture of uploads) {
-                check(); const at = performance.now(); renderer.initTexture?.(texture);
-                record(performance.now() - at, 'texture upload'); await yieldTurn();
-            }
-            // A small draw uploads one geometry/index variant, rather than all
-            // variants on the first whole-house draw. Restore every visibility.
-            const visibility = new Map(); scene.traverse(node => {if (node.isMesh || node.isPoints || node.isLine) visibility.set(node, node.visible);});
-            const background = scene.background; scene.background = null;
-            try {
-                for (let view = 0; view < handle.views.length; view++) {
-                    go(handle.views[view]);
-                    const shown = new Map([...visibility.keys()].map(node => [node, node.visible]));
-                    for (const node of visibility.keys()) node.visible = false;
-                    for (const [node, visible] of shown) {
-                        if (!visible) continue;
-                        check(); node.visible = true; const at = performance.now();
-                        const scissorTest = renderer.getScissorTest?.(), scissor = renderer.getScissor?.(new THREE.Vector4());
-                        try {
-                            renderer.setScissor?.(0, 0, 1, 1); renderer.setScissorTest?.(true);
-                            renderer.render(scene, camera);
-                        } finally {
-                            if (scissor) renderer.setScissor(scissor);
-                            if (scissorTest !== undefined) renderer.setScissorTest(scissorTest);
-                            node.visible = false;
-                        }
-                        record(performance.now() - at, 'buffer upload'); await yieldTurn();
-                    }
-                    for (const [node, visible] of shown) node.visible = visible;
-                }
-            } finally {scene.background = background; for (const [node, visible] of visibility) node.visible = visible;}
+            await uploadDraws({renderer, scene, camera, rows:draws.rows, textures:[...uploads], check, yieldTurn, record});
             uploadMs += performance.now() - uploadStart;
-            go(handle.views[0]); const firstDraw = performance.now(); draw(); record(performance.now() - firstDraw, 'first draw');
+            go(handle.views[0]); const firstDraw = performance.now(); dirty=false; draw(); record(performance.now() - firstDraw, 'first draw');
             loadMs = performance.now() - started; clearInterval(stallProbe); handle.readyState = true;
-            renderer.domElement.style.visibility = ''; status('');
+            renderer.domElement.style.visibility = ''; status(''); if (panelTest && !panelTest.done) render();
             if (light.sky?.stars?.visible) {
-                const stars = () => {if (disposed || failed) return; render(); starTimer = setTimeout(stars, 1000 / 60);};
+                const stars = () => {if (disposed || failed) return; render(false); starTimer = setTimeout(stars, 1000 / 60);};
                 starTimer = setTimeout(stars, 1000 / 60);
             }
             return handle;
@@ -332,6 +350,14 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
     return handle;
 }
 
+// A lamp Home Assistant gave no name is saved by its id: light.porch_left reads Porch left.
+export function lampLabel(name) {
+    return name.replace(/\blight\.([a-z0-9_]+)/g, (_, id) => {
+        const plain = id.replaceAll('_', ' ').trim() || id;
+        return plain[0].toUpperCase() + plain.slice(1);
+    });
+}
+
 export async function bootCooked() {
     let stored; try {stored = localStorage.getItem(QUALITY_STORAGE);} catch {}
     const unmenu = mountTierMenu('cooked', stored);
@@ -339,10 +365,25 @@ export async function bootCooked() {
     document.documentElement.dataset.twinCooked = '';
     for (const selector of ['#twin-controls fieldset','#twin-preview-badge','#twin-glance-home','#twin-idle','[data-settings-for=twin]'])
         document.querySelectorAll(selector).forEach(node => {node.hidden = true;});
-    let handle;
+    let handle, panel, recovery;
+    const search=new URLSearchParams(location.search);
+    recovery=createBakedRecovery({enabled:true,choice:'cooked',standalone:!!window.matchMedia?.('(display-mode: standalone)').matches});
+    if (recovery.panelStopped) panelTestNotice(document.body,stoppedMessage);
+    if (!recovery.panelStopped && search.get('paneltest')==='1') {
+        panel={id:[...crypto.getRandomValues(new Uint8Array(16))].map(v=>v.toString(16).padStart(2,'0')).join(''),
+            text:panelTestNotice(document.body), save:async data=>{
+                const halt=new AbortController(),timer=setTimeout(()=>halt.abort(),8000);
+                try {const response=await api('api/house/panel-tests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:halt.signal});
+                    if (!response.ok) throw Object.assign(new Error('Panel test save failed.'),{status:response.status});
+                } finally {clearTimeout(timer);}
+            }};
+    }
     try {
-        handle = mountCooked(document.getElementById('twin-canvas'));
-        window.__cooked = handle; await handle.ready;
+        handle = mountCooked(document.getElementById('twin-canvas'),{panel});
+        window.__cooked = handle;
+        window.addEventListener('pagehide',()=>{handle.dispose();unmenu();recovery.dispose();},{once:true});
+        handle.renderer.domElement.addEventListener('webglcontextlost',()=>recovery.lost({baked:true,panel:!!handle.panelTest,save:()=>handle.panelTest?.saved}));
+        await handle.ready;
         const host = document.createElement('section'); host.id = 'twin-cooked-controls';
         const button = (into, name, action) => {const b = document.createElement('button'); b.type = 'button'; b.textContent = name; b.addEventListener('click', action); into.append(b); return b;};
         const views = document.createElement('div'); views.setAttribute('role', 'group'); views.setAttribute('aria-label', 'Views'); host.append(views);
@@ -357,8 +398,8 @@ export async function bootCooked() {
         const refresh = [];
         for (const on of [true, false]) button(lampBox, on ? 'All on' : 'All off', () => {handle.setLamps(handle.lamps.map(l => ({id:l.id, on}))); refresh.forEach(f => f());});
         for (const lamp of handle.lamps) {
-            const b = button(lampBox, lamp.name, () => {handle.setLamps([{id:lamp.id, on:!lamp.on}]); update();});
-            const update = () => {b.textContent = `${lamp.name}: ${lamp.on ? 'On' : 'Off'}`; b.setAttribute('aria-pressed', String(lamp.on));};
+            const label = lampLabel(lamp.name), b = button(lampBox, label, () => {handle.setLamps([{id:lamp.id, on:!lamp.on}]); update();});
+            const update = () => {b.textContent = `${label}: ${lamp.on ? 'On' : 'Off'}`; b.setAttribute('aria-pressed', String(lamp.on));};
             refresh.push(update); update();
         }
         document.body.append(host);
@@ -368,8 +409,13 @@ export async function bootCooked() {
                 note.textContent = 'The published house is newer than this cooked house.'; host.append(note);
             }
         }).catch(() => {});
-        window.addEventListener('pagehide', () => {handle.dispose(); host.remove(); unmenu();}, {once:true});
+        window.addEventListener('pagehide', () => {handle.dispose(); host.remove(); unmenu(); recovery.dispose();}, {once:true});
     } catch (error) {
+        if (panel && !handle) {
+            const failed=createPanelTest({id:panel.id,tier:'cooked',stages:COOKED_STAGES,canvas:document.createElement('canvas'),text:panel.text,
+                ready:()=>false,settled:()=>false,lightingState:()=>'failed',stats:()=>({}),enter:()=>({}),save:panel.save});
+            await failed.failLoad();
+        }
         handle?.dispose();
         const node = document.getElementById('twin-status');
         node.textContent = error.code ? error.message : messages.damaged; node.hidden = false;

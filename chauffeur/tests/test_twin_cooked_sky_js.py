@@ -155,15 +155,24 @@ console.log('PASS glow pack/JSON round trip; equal live instance buffers on save
 for(const fail of [null,'source','scene','light','finish']) {
  const f=fixture(),before=liveState(f);let released=0,held=false;const steps=[];
  const viewer={holdLight(){held=true;return()=>{held=false;released++;};},cookSource:()=>fail==='source'?null:f.source,settled:()=>true};
+ // Light that never becomes ready is given up after 120 s of the page's clock.
+ const clock=performance.now;let at=0;if(fail==='source')Object.defineProperty(performance,'now',{value:()=>at,configurable:true});
  const views=[{name:'test',camera,async show(){assert(held);if(fail==='scene')throw Error('scene failure');}}];
  if(fail==='light')f.g.readPixels=()=>{throw Error('light failure');};
  if(fail==='finish')f.source.round=-1;
- const action=()=>cookHouse({viewer,views,pause:async()=>{assert(held);},onStep:name=>steps.push(name)});
+ const action=()=>cookHouse({viewer,views,...(!fail && {round:42}),pause:async()=>{assert(held);at+=60001;},onStep:name=>steps.push(name)});
  if(fail)await assert.rejects(action);else {
-  const cooked=await action();assert.deepEqual(steps,['source','scene','light','finish']);F.validateScene(cooked.scene,cooked.files.cook);
+  const cooked=await action();assert.equal(cooked.files.cook.round,42,'the published version, not the light\'s');assert.deepEqual(steps,['source','scene','light','finish']);F.validateScene(cooked.scene,cooked.files.cook);
   assert(!cooked.scene.report[0].left.some(row=>row.reason==='light writer'));assert.deepEqual(liveState(f),before);
  }
+ Object.defineProperty(performance,'now',{value:clock,configurable:true});
  assert.equal(released,1);assert(!held);
+}
+{
+ // Unsettled when the hold begins, ready a moment later: the cook waits and goes on.
+ const f=fixture();let asked=0;
+ await cookHouse({viewer:{holdLight:()=>()=>{},cookSource:()=>++asked<3?null:f.source,settled:()=>asked>=3},views:[{name:'test',camera,show(){}}],pause:async()=>{}});
+ assert(asked>=3);
 }
 for(const step of ['source','scene','light','finish']) {
  const f=fixture();let released=0;

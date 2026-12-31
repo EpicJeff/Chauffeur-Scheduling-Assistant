@@ -6,6 +6,16 @@ import {cookBulb, cookLowPiece, lowPieceReason} from './low_pieces.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 
+const category = (node, pass) => {
+    if (pass === 'plant') return 'plant';
+    for (let p=node;p;p=p.parent) {
+        const d=p.userData ?? {};
+        if (d.kind === 'planting' || d.kind === 'bed_plant' || ['plants','lawn','grass'].includes(d.yardPart) || p.material?.name === 'lawn') return 'plant';
+        if (d.modelLod || d.modelRecord || d.modelMaterialKey || d.fixtureModel || d.fixtureModelBatch) return 'model';
+    }
+    return pass === 'plant' ? 'plant' : 'other';
+};
+
 const countOf = geometry => geometry?.index?.count ?? geometry?.attributes?.position?.count ?? 0;
 const instancedAttribute = attr => attr.isInstancedBufferAttribute || attr.data?.isInstancedInterleavedBuffer;
 const copiesOf = mesh => {
@@ -68,7 +78,7 @@ export async function writeCookedScene({source, views, readTexture, pause = load
     const materials = createMaterialWriter({scene, packer, readTexture, pause: wait});
     const captures = new Map(), geometryCaptures = new Map(), shortIndices = new WeakMap();
 
-    async function capture(mesh, pass, group, indices, view) {
+    async function capture(mesh, pass, group, indices, view, kinds = null) {
         if (!indices.length) return;
         if (pass !== 'depth' && !Number.isFinite(mesh.renderOrder)) throw new Error(`Non-finite render order in ${mesh.name}`);
         let geometry = geometryCaptures.get(mesh);
@@ -103,6 +113,8 @@ export async function writeCookedScene({source, views, readTexture, pause = load
             maxIndex = Math.max(maxIndex, rewritten[i]);
             if (i % 4096 === 0) await wait();
         }
+        draw.kinds ??= views.map(() => null);
+        draw.kinds[view] = kinds ?? {[category(mesh, pass)]: indices.length / 3};
         draw.show[view] = {index: rewritten, material: await materials.save(group.material, {pass})};
         shortIndices.set(draw.show[view], maxIndex <= 65535);
         const copies = copiesOf(mesh);
@@ -152,15 +164,19 @@ export async function writeCookedScene({source, views, readTexture, pause = load
             const sorting = cooked.material.transparent ? `:${node.uuid}:${group.key}` : '';
             const key = `${id}:${node.renderOrder}:${node.layers.mask}${sorting}`;
             if (!pendingLow.has(key)) pendingLow.set(key, []);
+            cooked.userData.panelCategory=category(node, 'low');
             pendingLow.get(key).push(cooked);
         }
         for (const frame of frames) for (const pass of ['color', 'depth']) for (const batch of frame[pass]) {
             const mesh = batch.mesh; handled.add(mesh);
             if (!visible(mesh)) continue;
             for (const group of groupsOf(mesh)) {
-                const indices = [];
+                const indices = [], kinds = {model:0, plant:0, other:0};
                 for (const row of batch.rows) if (row.shown) {
                     const start = Math.max(row.start, group.start), end = Math.min(row.end, group.end);
+                    const r=row.row ?? row, source=r.record?.source;
+                    const kind=r.kind === 'model' ? 'model' : source?.name === 'lawn' ? 'plant' : 'other';
+                    kinds[kind] += Math.max(0,end-start)/3;
                     for (let i = start; i < end; i++) {
                         indices.push(batch.saved[i]);
                         if (i % 4096 === 0) await wait();
@@ -169,7 +185,7 @@ export async function writeCookedScene({source, views, readTexture, pause = load
                 if (indices.length % 3) throw new Error(`Broken triangle range in ${mesh.name}`);
                 if (pass !== 'depth' && !plainBasic(group.material) && !group.material.userData?.bakedFrame) {
                     scene.report[view].left.push({name: mesh.name, triangles: indices.length / 3, reason: 'lit by Low: batch shader'});
-                } else await capture(mesh, pass, group, indices, view);
+                } else await capture(mesh, pass, group, indices, view, kinds);
             }
             await wait();
         }
@@ -241,7 +257,9 @@ export async function writeCookedScene({source, views, readTexture, pause = load
             const merged = new THREE.Mesh(mergeGeometries(pieces.map(p => p.geometry)), mesh.material);
             merged.name = 'Cooked Low pieces'; merged.renderOrder = mesh.renderOrder; merged.layers.mask = mesh.layers.mask;
             merged.userData.cookedDiffusers = ranges;
-            await capture(merged, 'low', {key:0,material:mesh.material}, Array.from({length:start},(_,i)=>i), view);
+            const kinds={model:0,plant:0,other:0};
+            for (const piece of pieces) kinds[piece.userData.panelCategory] += piece.geometry.attributes.position.count/3;
+            await capture(merged, 'low', {key:0,material:mesh.material}, Array.from({length:start},(_,i)=>i), view, kinds);
             // Arrays are copied by capture's final packing pass; these detached
             // resources were never attached to or disposed from the live scene.
         }

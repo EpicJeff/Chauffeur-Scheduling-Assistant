@@ -193,6 +193,7 @@ export function readArray(accessor, files) {
 // materials   [{type, params, maps: {slot: texture index}, options, bindings: [names in scene.bindings]}]
 //             The reader rebuilds the inputs of Baked's own material functions from these.
 // draws       [{name, pass, geometry, matrix, renderOrder, layers, instances, show}]
+//             Optional kinds: one per view, counts of model/plant/other triangles before instancing.
 //             Optional instanceGpuTypes has the same meaning for named instances.
 //             show has one entry for each view: null, or {index: accessor or null, material}.
 //             Cut floors and hidden pieces are therefore already left out.
@@ -248,6 +249,7 @@ export function validateScene(scene, cook) {
         if (!PASSES.includes(draw.pass) || !numbers(draw.matrix, 16) || !Number.isFinite(draw.renderOrder) || !whole(draw.layers)
             || !Array.isArray(draw.show) || draw.show.length !== scene.views.length) fail(`Draw ${i} is incomplete.`);
         at(scene.geometries, draw.geometry, `Draw ${i}`);
+        if (draw.kinds !== undefined && (!Array.isArray(draw.kinds) || draw.kinds.length !== scene.views.length)) fail(`Draw ${i} has invalid kinds.`);
         if (draw.bulb !== undefined && (typeof draw.bulb !== 'string' || !draw.bulb
             || scene.light.glow && !scene.light.glow.bulbs?.some(bulb => bulb.key === draw.bulb))) fail(`Draw ${i} has an unknown bulb.`);
         if (draw.diffusers !== undefined) {
@@ -278,7 +280,7 @@ export function validateScene(scene, cook) {
             || Object.entries(draw.instanceGpuTypes).some(([name, type]) => !Object.hasOwn(draw.instances ?? {}, name)
                 || ![1013, 1015].includes(type)))) fail(`Draw ${i} has invalid instance GPU types.`);
         draw.show.forEach((shown, view) => {
-            if (shown === null) return;
+            if (shown === null) {if (draw.kinds !== undefined && draw.kinds[view] !== null) fail(`Draw ${i} has kinds in a hidden view.`); return;}
             if (!fields(shown, ['index', 'material'])) fail(`Draw ${i} is incomplete.`);
             at(scene.materials, shown.material, `Draw ${i}`);
             let corners = counts[draw.geometry];
@@ -287,6 +289,11 @@ export function validateScene(scene, cook) {
                 if (!['Uint16Array', 'Uint32Array'].includes(shown.index.type) || shown.index.itemSize !== 1) fail(`Draw ${i} has an invalid index.`);
             }
             if (corners % 3) fail(`Draw ${i} has a broken triangle.`);
+            if (draw.kinds !== undefined) {
+                const kinds=draw.kinds[view];
+                if (!plain(kinds) || Object.keys(kinds).some(k => !['model','plant','other'].includes(k))
+                    || Object.values(kinds).some(v => !whole(v)) || Object.values(kinds).reduce((a,b)=>a+b,0) !== corners/3) fail(`Draw ${i} has invalid kinds.`);
+            }
             totals[view].draws++; totals[view].triangles += corners / 3 * instances;
         });
     });

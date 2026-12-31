@@ -1,6 +1,3 @@
-import {roomAt} from './twin_floors.js';
-import {hostPoint, freeObjectPoint} from './twin_hosts.js';
-import {runFrame, floorPiece, floorPieceFrame} from './kitchen_runs.js';
 // Opt-in unattended measurements. Frame clocks, not frame counts alone, bound
 // every stage: the wall may manage only one frame in five seconds.
 export const STAGES = ['rest', 'orbit', 'orbit-half', 'empty', 'no-models', 'no-plants',
@@ -86,7 +83,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   plantCards = tier === 'baked' ? 'baked' : 'plain',
   lightingWaits = () => [], neighbourhood = () => ({enabled:false, showing:false}), streetSettled = () => true,
   now = () => performance.now(), memory = heap, gpuTimer = () => null, blockRecorder = null,
-  setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0}) {
+  setTimer = setTimeout, clearTimer = clearTimeout, loadedAt = 0, stages = STAGES, cooked = () => null, unavailable = () => false}) {
   const run = {id, tier, plant_cards:null, gpu: gpu || null, state:'waiting', stage:null, start_reason:null,
     load_ms:null, frozen_ms:0, lighting_state:null, loading:[], stages:[]};
   let done = false, busy = false, current = null, index = 0, deadline = null, waiting = null, serial = Promise.resolve();
@@ -157,12 +154,13 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       captureLighting(current.row);
       current.lowLighting = {lighting_state:current.row.lighting_state, lighting_details:current.row.lighting_details};
     }
-    write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}`);
+    write(`Panel test: ${run.stage}\n${index+1} of ${stages.length}`);
   }
   function persist() {
     const kind = typeof plantCards === 'function' ? plantCards() : plantCards;
     run.plant_cards = kind;
     captureLighting();
+    const cookedStats = cooked(); if (cookedStats) run.cooked = cookedStats;
     const data = panelRunSnapshot(run,blockRecorder);
     const attempt = async () => {
       for (let i = 0; i < 3; ++i) {
@@ -203,7 +201,9 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     run.failure_code = code;
     if (c) c.row.state = run.state === 'failed' ? 'failed' : run.state;
     await persist();
-    write(code === 'baked-not-shown'
+    write(code === 'cooked-not-shown'
+      ? `Panel test failed because the cooked house is not showing; ${saveFailed ? 'the details could not be saved' : 'the details are saved'}.`
+      : code === 'baked-not-shown'
       ? `Panel test failed because Baked is not showing; ${saveFailed ? 'the details could not be saved' : 'the details are saved'}.`
       : `${code === 'context-lost' ? 'Graphics context lost' : code === 'stopped' ? 'Panel test stopped' : 'Panel test failed'}${run.stage ? ` during ${run.stage}` : ' while loading'}.${saveFailed ? ' The numbers could not be saved.' : ' The last step is saved.'}`);
     canvas.removeEventListener('webglcontextlost', lost);
@@ -248,7 +248,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   }
   async function next() {
     if (done) return;
-    if (index === STAGES.length) {
+    if (index === stages.length) {
       done = true; run.state = 'finished';
       await persist();
       write(saveFailed ? 'Finished. The numbers could not be saved.' : 'Finished. The numbers are saved.');
@@ -256,21 +256,22 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       return;
     }
     busy = true;
-    run.state = 'running'; run.stage = STAGES[index];
+    run.state = 'running'; run.stage = stages[index];
     const row = {stage:run.stage, state:'started', blocked_ms:0, live_updates:0, live_update_ms:null, mixed_hidden_triangles:0, mixed_kept_triangles:0};
     captureLighting(row);
     run.stages.push(row);
-    write(`Panel test: ${run.stage}\n${index+1} of ${STAGES.length}${run.start_reason === 'timeout' ? '\nLoad wait limit reached; started before everything settled.' : ''}${saveWarning ? '\nSome saves have failed; retrying.' : ''}`);
+    write(`Panel test: ${run.stage}\n${index+1} of ${stages.length}${run.start_reason === 'timeout' ? '\nLoad wait limit reached; started before everything settled.' : ''}${saveWarning ? '\nSome saves have failed; retrying.' : ''}`);
     await persist();
     if (done) return;
     const c = current = {row, undo:[], baseline:{}, start:now(), warmFrames:0,
       measuring:null, last:null, intervals:[], script:[], draws:[], triangles:[], gpu:[], timer:null, stage:{}, live:liveUpdates()};
     try {
       c.baseline = counters(stats());
-      c.stage = enter(run.stage, {defer:undo => c.undo.push(undo)}) || {};
+      c.stage = await enter(run.stage, {defer:undo => {if (done) undo(); else c.undo.push(undo);}}) || {};
       Object.assign(row, c.stage.metrics);
       if (done) return;
-      c.timer = gpuTimer(); busy = false;
+      if (c.stage.resetBaseline) c.baseline=counters(stats());
+      c.start=now(); c.timer = gpuTimer(); busy = false;
       if (c.stage.skipped) {
         Object.assign(row, {state:'skipped', skip_reason:c.stage.skipped});
         try { restore(); } catch { row.state = 'failed'; busy = false; await fail(); return; }
@@ -280,6 +281,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
   }
   async function checkLoad() {
     if (done || busy || run.state !== 'waiting') return;
+    if (tier === 'cooked' && unavailable()) { await fail('cooked-not-shown'); return; }
     const at = now(), houseSettled = ready() && settled(), street = !!streetSettled(), isSettled = houseSettled && street;
     const gap=Math.max(0,at-lastLoadCheck); lastLoadCheck=at;
     alive+=Math.min(gap,5000);
@@ -287,6 +289,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
     const expired=at-loadedAt >= ABSOLUTE_LOAD_LIMIT || (alive >= LOAD_LIMIT && alive >= freezeGrace);
     const reschedule = () => { clearTimer(waiting); waiting=setTimer(()=>void checkLoad(),
       Math.max(1,Math.min(1000,ABSOLUTE_LOAD_LIMIT-(at-loadedAt)))); };
+    if (tier === 'cooked' && expired && !ready()) {run.load_ms=at-loadedAt; await fail('cooked-not-shown'); return;}
     if (tier === 'baked' && !bakedShown(lightingState())) {
       waitingText('Panel test: waiting for Baked. The house is still showing Low.');
       if (!expired) { reschedule(); return; }
@@ -345,7 +348,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       if (!drawn) return;
       if (c.measuring == null) {
         ++c.warmFrames;
-        if (c.warmFrames >= 3 && at-c.start >= 2000) { c.measuring = at; c.last = at; c.blockBaseline=blocked(); }
+        if (c.warmFrames >= 3 && at-c.start >= 2000 && (c.stage.ready?.() ?? true)) { c.measuring = at; c.last = at; c.blockBaseline=blocked(); c.stage.measure?.(); }
       } else {
         const s = stats();
         c.intervals.push(Math.max(0, at-c.last)); c.last = at;
@@ -356,166 +359,7 @@ export function createPanelTest({id, tier, gpu, canvas, text, ready, settled, li
       if (current && at-c.start >= LIMIT) void finishStage(true);
       } catch { void stageFailed(); }
     },
-    fail: () => stageFailed(), stop: () => fail('stopped'),
-  };
-}
-
-export function contentRoom(plan) {
-  const choices = [];
-  for (const b of plan.buildings || []) {
-    const counts = new Map();
-    const add = room => { if (room) counts.set(room.id, (counts.get(room.id) || 0) + 1); };
-    for (const item of [...(b.items || []), ...(b.lights || [])]) {
-      if (item.state === 'ghost') continue;
-      let point;
-      try { point = item.host ? hostPoint(b, item.host, (item.offset || 0) + .01) : freeObjectPoint(b, item); } catch { continue; }
-      const level = item.level || b.levels?.filter(l => l.elevation <= point[2]).sort((a,b) => b.elevation-a.elevation)[0]?.id;
-      add((b.rooms || []).find(r => r.id === (item.host?.floor ?? item.host?.ceiling ?? item.room)) || roomAt(b, level, point));
-    }
-    for (const run of b.runs || []) {
-      if (run.state !== 'ghost') add((floorPiece(run) ? floorPieceFrame(b, run) : runFrame(b, run))?.room);
-    }
-    for (const r of b.rooms || []) {
-      const p = r.polygon || [];
-      if (r.state === 'ghost' || p.length < 3) continue;
-      const area = Math.abs(p.reduce((sum, v, i) => { const q = p[(i+1)%p.length]; return sum+v[0]*q[1]-q[0]*v[1]; }, 0))/2;
-      choices.push({building:b.id, room:r.id, area, content:counts.get(r.id) || 0});
-    }
-  }
-  choices.sort((a,b) => b.content-a.content || b.area-a.area || String(a.building).localeCompare(String(b.building)) || String(a.room).localeCompare(String(b.room)));
-  return choices[0] || null;
-}
-const plants = o => {
-  const d = o.userData || {};
-  return d.kind === 'planting' || d.kind === 'bed_plant' || d.yardPart === 'plants' || d.yardPart === 'lawn'
-    || d.yardPart === 'grass' || d.viewingTree || d.plantInstances || d.plantRenderCell || d.woodNear || d.woodPlants
-    || [].concat(o.material || []).some(m => m.name === 'lawn' || m.userData?.grassUniforms || m.userData?.plantSurfaceMap || m.userData?.plantWind);
-};
-const models = o => { const d = o.userData || {}; return d.modelLod || d.modelRecord || d.modelMaterialKey || d.fixtureModel || d.fixtureModelBatch; };
-function matches(o, predicate) { for (let p = o; p; p = p.parent) if (predicate(p)) return true; return false; }
-
-export function createViewerStages(view) {
-  const room = contentRoom(view.plan);
-  return (name, scope) => {
-    const resumeIdle = view.idle?.suspend();
-    if (resumeIdle) scope.defer(resumeIdle);
-    const saved = view.saveView(), controls = view.controls, enabled = controls.enabled, auto = controls.autoRotate;
-    const ratio = view.renderer3.getPixelRatio();
-    scope.defer(() => {
-      try { view.restoreView(saved); } finally { controls.enabled = enabled; controls.autoRotate = auto; }
-    });
-    view.cancelCameraMotion?.(); controls.enabled = false; controls.autoRotate = false;
-    const inRoom = ['room','room-look','room-walk','lamp'].includes(name);
-    if (inRoom && !room) return {skipped:'no-room', metrics:{room_content:0}};
-    if (view.levels?.go(inRoom ? room : {level:'house'}, {immediate:true, idle:!inRoom}) === false)
-      throw new Error('Panel test framing could not open the view.');
-    const offset = view.camera.position.clone().sub(controls.target);
-    if (name === 'orbit-half') {
-      scope.defer(() => view.renderer3.setPixelRatio(ratio));
-      view.renderer3.setPixelRatio(ratio*.5);
-    }
-    if (name === 'lamp') {
-      const undo = view.live?.panelTestLamp?.(room);
-      if (!undo) return {skipped:'no-baked-lamp', metrics:{room_content:room?.content || 0}};
-      scope.defer(undo);
-    }
-    const orbit = ['orbit','orbit-half','empty','no-models','no-plants'].includes(name);
-    const hidden = [];
-    let background, hidingBackground = false;
-    const reveal = () => {
-      for (const o of hidden.splice(0)) o.visible = true;
-      if (hidingBackground) { view.scene.background = background; hidingBackground = false; }
-    };
-    scope.defer(reveal);
-    const metrics = {mixed_hidden_triangles:0, mixed_kept_triangles:0, room_content:room?.content || 0};
-    const predicate = name === 'empty' ? () => true : name === 'no-models' ? models : name === 'no-plants' ? plants : null;
-    let dirty = true, objects = [], watched = [];
-    const changed = () => { dirty = true; };
-    const unwatch = () => { for (const o of watched) { o.removeEventListener?.('childadded', changed); o.removeEventListener?.('childremoved', changed); } watched = []; };
-    scope.defer(unwatch);
-    function refresh() {
-      unwatch(); objects = [];
-      metrics.mixed_hidden_triangles = metrics.mixed_kept_triangles = 0;
-      view.scene.traverse(o => {
-        watched.push(o); o.addEventListener?.('childadded', changed); o.addEventListener?.('childremoved', changed);
-        if (!(o.isMesh || o.isLine || o.isPoints || o.isSprite)) return;
-        let hide = matches(o, predicate);
-        const ranges = o.userData?.snapRanges;
-        if (ranges?.length && name !== 'empty') {
-          let target = 0, other = 0;
-          for (const range of ranges) {
-            const r = range.frameRow || {};
-            const hit = !range.frameRow && hide || name === 'no-models' && (r.kind === 'model' || range.panelModel)
-              || r.record?.node && matches(r.record.node, predicate)
-              || name === 'no-plants' && r.record?.source?.name === 'lawn';
-            if (hit) target += range.count / 3; else other += range.count / 3;
-          }
-          hide = target >= other;
-          if (target && other) {
-            if (hide) metrics.mixed_hidden_triangles += other;
-            else metrics.mixed_kept_triangles += target;
-          }
-        }
-        if (hide) objects.push(o);
-      });
-      dirty = false;
-    }
-    if (predicate) refresh();
-    const eye = view.camera.position.clone(), look = controls.target.clone().sub(eye);
-    const roomBuilding = view.plan.buildings?.find(b => b.id === room?.building);
-    const roomPolygon = roomBuilding?.rooms?.find(r => r.id === room?.room)?.polygon;
-    const insideRoom = point => {
-      if (!roomPolygon) return false;
-      const angle = -(roomBuilding.rotation || 0)*Math.PI/180;
-      const dx = point.x/.3048-(roomBuilding.position?.[0] || 0), dy = -point.z/.3048-(roomBuilding.position?.[1] || 0);
-      const x = dx*Math.cos(angle)-dy*Math.sin(angle), y = dx*Math.sin(angle)+dy*Math.cos(angle);
-      let inside = false;
-      for (let i=0,j=roomPolygon.length-1;i<roomPolygon.length;j=i++) {
-        const a=roomPolygon[i], b=roomPolygon[j];
-        if ((a[1]>y)!==(b[1]>y) && x<(b[0]-a[0])*(y-a[1])/(b[1]-a[1])+a[0]) inside=!inside;
-      }
-      return inside;
-    };
-    const horizontal = Math.hypot(look.x,look.z) || 1;
-    let walkDistance = 0;
-    // Sample the whole segment so a concave room cannot be crossed through a wall.
-    if (name === 'room-walk') for (let d=.01;d<=1.00001;d+=.01) {
-      const point = eye.clone(); point.x += look.x/horizontal*d; point.z += look.z/horizontal*d;
-      if (!insideRoom(point)) break;
-      walkDistance=d;
-    }
-    let elapsed = 0, lastUpdate = 0, updateTotal = 0;
-    if (name === 'home-update') Object.assign(metrics, {updates:0, update_ms:null, update_worst_ms:null});
-    return {
-      metrics,
-      settled: () => view.lightingSettled(),
-      frame(ms) { elapsed = ms; },
-      beforeDraw() {
-        const ms = elapsed;
-        const angle = name === 'room-look' ? Math.sin(ms*.0006)*.35 : orbit ? ms*.0001 : 0;
-        const c = Math.cos(angle), s = Math.sin(angle), target = controls.target;
-        view.camera.position.set(target.x+offset.x*c-offset.z*s, target.y+offset.y, target.z+offset.x*s+offset.z*c);
-        if (name === 'room-look' || name === 'room-walk') {
-          const distance = name === 'room-walk' ? walkDistance*(1-Math.cos(ms*.0008))/2 : 0;
-          view.camera.position.set(eye.x+look.x/horizontal*distance, eye.y, eye.z+look.z/horizontal*distance);
-          view.camera.lookAt(controls.target.clone().set(view.camera.position.x+look.x*c-look.z*s,
-            eye.y+look.y, view.camera.position.z+look.x*s+look.z*c));
-        } else view.camera.lookAt(target);
-        if (name === 'home-update' && typeof view.live?.panelTestUpdate === 'function' && ms-lastUpdate >= 1000) {
-          lastUpdate=ms;
-          const start=performance.now(); view.live?.panelTestUpdate?.(); const cost=performance.now()-start;
-          metrics.updates++; updateTotal+=cost; metrics.update_ms=updateTotal/metrics.updates;
-          metrics.update_worst_ms=Math.max(metrics.update_worst_ms || 0,cost);
-        }
-        // Apply after the viewer's visibility controllers, and restore before any
-        // other consumer sees the scene. No tree mutation, masks or bake rebinding.
-        if (!predicate) return;
-        if (dirty) refresh();
-        if (name === 'empty') { background = view.scene.background; hidingBackground = true; view.scene.background = null; }
-        for (const o of objects) if (o.visible) { hidden.push(o); o.visible = false; }
-      },
-      afterDraw:reveal,
-    };
+    failLoad: () => fail('cooked-not-shown'), fail: () => stageFailed(), stop: () => fail('stopped'),
   };
 }
 
@@ -528,17 +372,4 @@ export function panelTestNotice(host, message = '') {
   text.setAttribute('role', 'status'); host.appendChild(text);
   text.textContent = message;
   return text;
-}
-
-export function mountPanelTest(host, view, save, blockRecorder = null) {
-  const text = panelTestNotice(host);
-  const id = [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2,'0')).join('');
-  const test = createPanelTest({id, tier:view.tier, blockRecorder, plantCards:()=>view.plantCards, gpu:view.renderer, canvas:view.renderer3.domElement, text,
-    ready:() => view.ready, settled:() => view.lightingSettled(), lightingWaits:() => view.lightingWaits(), streetSettled:() => view.streetSettled(), lightingState:() => view.lightingStatus(),
-    neighbourhood:() => ({enabled:view.neighbourhoodEnabled, showing:!!(view.neighbourhood?.group.parent || view.neighbourhood?.capturing)}),
-    stats:() => view.stats(), liveUpdates:() => view.live?.updateStats?.() || {count:0,ms:0}, enter:createViewerStages(view), save,
-    gpuTimer:() => createGpuTimer(view.renderer3.getContext())});
-  const stop = test.stop;
-  test.stop = () => { text.remove(); return stop(); };
-  return test;
 }

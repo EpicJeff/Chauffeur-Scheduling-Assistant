@@ -17,6 +17,36 @@ def body(i=1):
             'lighting_state': 'baked', 'stages': [{'stage': 'rest', 'state': 'started'}]}
 
 
+def test_cooked_contract():
+    from copy import deepcopy
+    from services.twin_panel_tests import validate, COOKED_STAGES
+    cooked = {k: 1 for k in ('files', 'bytes', 'fetch_ms', 'sum_ms', 'upload_ms', 'compile_ms',
+                            'longest_stall_ms', 'programs', 'geometries', 'textures', 'texture_bytes', 'buffer_bytes')}
+    cooked.update(key='a'*12, longest_stall_in='buffer upload')
+    payload = {**body(), 'tier': 'cooked', 'cooked': cooked,
+               'stages': [{'stage': stage, 'state': 'completed', 'first_change_ms': 12,
+                           'settled_light_ms': 50} for stage in COOKED_STAGES]}
+    assert validate(payload) == payload
+    assert validate({**payload, 'state': 'failed', 'failure_code': 'cooked-not-shown'})
+    for key, value in [('key', 'private'), ('longest_stall_in', 'unknown'), ('bytes', -1),
+                       ('bytes', True), ('bytes', float('inf')), ('bytes', 2**53), ('bytes', None), ('room', 'name')]:
+        invalid=deepcopy(payload)
+        invalid['cooked'][key]=value
+        try:
+            validate(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError((key,value))
+    for name in ('no-reflections','no-textures'):
+        try:
+            validate({**body(), 'stage': name})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Live stage list changed')
+
+
 def test_validation_and_metadata():
     with tempfile.TemporaryDirectory() as tmp, patch.object(twin_store, 'DATA_DIR', tmp), Ctx() as c:
         c.extra['service_local_grace'] = False
