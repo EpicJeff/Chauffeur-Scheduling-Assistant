@@ -5,6 +5,7 @@ from test_twin_cooked_light_js import CPU, COOK, SETUP
 READ_RENDERER = COOK[COOK.index('function rendererFor('):COOK.index('const camera=')]
 
 SCRIPT = r"""
+const {unpackPack}=await import(file('tests/cooked_helpers.js'));
 const F = await import(file('static/twin/cooked/format.js'));
 const {writeCookedLight,readSkyFace} = await import(file('static/twin/cooked/light_writer.js'));
 const {rebuildSky} = await import(file('static/twin/cooked/sky.js'));
@@ -57,7 +58,7 @@ function fixture(night=false, clouds=false) {
  const source={renderer:r,scene:host,sky:{object,pending:false},frames:[{color:[],depth:[],plantNodes:[],nodes:[]}],
   baked:'a'.repeat(32),round:3,look:daylightLook({}),lamps:[],glowState:{items:[],bulbs:[]},current:()=>true,
   day:{cookSource:()=>({cache:null,current:{sun:{rgb:[0,0,0]}}})},reflections:{texture:null}};
- const scene={version:1,views:[{name:'test',camera,limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:['sky-sun','sky-moon','sky-stars','sky background','Baked lamp glow','reflection capture'].map(name=>({name,triangles:0,reason:'light writer'})).concat([{name:'glass',triangles:2,reason:'lit by Low: material shader'}])}]};
+ const scene={version:2,views:[{name:'test',camera,limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:['sky-sun','sky-moon','sky-stars','sky background','Baked lamp glow','reflection capture'].map(name=>({name,triangles:0,reason:'light writer'})).concat([{name:'glass',triangles:2,reason:'lit by Low: material shader'}])}]};
  return {...q,source,scene,bits,target,bodies,stars,moonMap,host,data};
 }
 function uniforms(mesh) {return Object.fromEntries(Object.entries(mesh.material.uniforms).filter(([key])=>!['moonMap','cloudBaseNoise','cloudDetailNoise'].includes(key)).map(([key,u])=>[key,u.value?.toArray?u.value.toArray():u.value]));}
@@ -71,7 +72,7 @@ for(const night of [false,true])for(const cloudy of [false,true]) {
  assert.deepEqual(liveState(f),before,'writer leaves live uniforms, textures, render target, viewport and visibility alone');
  assert.equal(waits,8);assert(!f.scene.report[0].left.some(row=>row.reason==='light writer'));
  assert.deepEqual(f.scene.report[0].left.map(row=>row.name),['reflection capture','glass']);
- const result=packer.finish(f.scene,{baked:f.source.baked,round:3}),saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene)));
+ const result=await unpackPack(await packer.finish(f.scene,{baked:f.source.baked,round:3})),saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene)));
  F.validateScene(saved,result.cook);
  const stateBeforeUpload=[...f.state],active=f.g.getParameter(f.g.ACTIVE_TEXTURE),binding=f.g.getParameter(f.g.TEXTURE_BINDING_CUBE_MAP);
  const rebuilt=await rebuildSky(saved.light,{files:result.files,readArray:F.readArray,renderer:f.r,pause:async()=>{},loadMoon:async()=>f.moonMap.clone(),loadStars:async()=>catalogue});
@@ -125,7 +126,7 @@ console.log('PASS day/night sky bits, shared shaders/programs/uniforms, visibili
   {id:'other',members:['off'],name:'Off',on:false,rgb:[0,0,0],onRgb:[1,1,1],glow:{rgb:[0,0,0],level:0}}];
  f.source.glowState={items,bulbs};f.source.lamps=lamps;const packer=F.createPacker();
  await writeCookedLight({source:f.source,scene:f.scene,packer,pause:async()=>{}});
- const result=packer.finish(f.scene,{baked:f.source.baked,round:3}),saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene)));
+ const result=await unpackPack(await packer.finish(f.scene,{baked:f.source.baked,round:3})),saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene)));
  assert.deepEqual(saved.light.glow,{items,bulbs});F.validateScene(saved,result.cook);
  const live=createBakedGlow({renderer,scene,camera:eye});live.setLamps(items);
  for(const b of bulbs)live.update(b.key,b.rgb,b.level);for(const lamp of lamps)live.update(lamp.id,lamp.glow.rgb,lamp.glow.level);

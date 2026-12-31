@@ -16,16 +16,37 @@ export function applySum(light, sum) {
     sum.setSky(light.sum.sky); sum.setFill(light.sum.fill);
     sum.setSun(light.sum.sun.direction, light.sum.sun.rgb);
 }
-const arrays = (data, files, readArray) => {
+const arrays = (data, files, readArray, joined) => {
+    if (joined?.has(data)) return joined.get(data);
     const chunks = data.map(a => readArray(a, files));
     const result = new chunks[0].constructor(chunks.reduce((n, a) => n + a.length, 0));
     let at = 0; for (const chunk of chunks) { result.set(chunk, at); at += chunk.length; }
     return result;
 };
-export function rebuildSun(light, {files, readArray}) {
+// Cooked-only preparation: bounded copies for the contiguous texture inputs.
+export async function prepareLightArrays(light, {files, readArray}, pause) {
+    const joined = new Map();
+    const lists = [...(light.sun ? [light.sun.data] : []), ...(light.reflections?.levels.map(l => l.data) ?? [])];
+    for (const data of lists) {
+        const chunks = data.map(a => readArray(a, files));
+        if (chunks.length === 1) {joined.set(data, chunks[0]); continue;}
+        const result = new chunks[0].constructor(chunks.reduce((n, a) => n + a.length, 0));
+        let at = 0;
+        for (const chunk of chunks) {
+            const step = 1048576 / chunk.BYTES_PER_ELEMENT;
+            for (let i = 0; i < chunk.length; i += step) {
+                const part = chunk.subarray(i, i + step); result.set(part, at); at += part.length;
+                await pause();
+            }
+        }
+        joined.set(data, result);
+    }
+    return joined;
+}
+export function rebuildSun(light, {files, readArray, joined}) {
     const row = light.sun;
     if (!row) return {direct:Object.assign(() => {}, {busy:false}), texture:null, dispose() {}};
-    const texture = new THREE.DataArrayTexture(arrays(row.data, files, readArray), row.page, row.page, row.layers);
+    const texture = new THREE.DataArrayTexture(arrays(row.data, files, readArray, joined), row.page, row.page, row.layers);
     Object.assign(texture, {format:THREE.RedFormat, type:THREE.UnsignedByteType, internalFormat:'R8',
         minFilter:THREE.NearestFilter, magFilter:THREE.NearestFilter, generateMipmaps:false});
     texture.needsUpdate = true;
@@ -49,10 +70,10 @@ export function rebuildSun(light, {files, readArray}) {
     direct.busy = false;
     return {direct, texture, dispose() {pass.dispose(); texture.dispose();}};
 }
-export function rebuildReflections(light, {files, readArray}) {
+export function rebuildReflections(light, {files, readArray, joined}) {
     const row = light.reflections;
     if (!row) return null;
-    const mipmaps = row.levels.map(level => ({data:arrays(level.data, files, readArray), width:level.size, height:level.size, depth:row.layers}));
+    const mipmaps = row.levels.map(level => ({data:arrays(level.data, files, readArray, joined), width:level.size, height:level.size, depth:row.layers}));
     const texture = new THREE.DataArrayTexture(mipmaps[0].data, row.size, row.size, row.layers);
     Object.assign(texture, {mipmaps, format:row.format === 'RGBA16F' ? THREE.RGBAFormat : THREE.RGBFormat,
         type:row.format === 'RGBA16F' ? THREE.HalfFloatType : THREE.UnsignedInt101111Type, internalFormat:row.format,

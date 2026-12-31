@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 SCRIPT = r"""
+import {unpackPack} from '/tests/cooked_helpers.js';
 import * as THREE from '/static/vendor/three-r187/three.module.js';
 import {createPacker,readArray} from '/static/twin/cooked/format.js';
 import {writeCookedLight,readSkyFace} from '/static/twin/cooked/light_writer.js';
@@ -26,9 +27,9 @@ try {
   const source={scene:host,sky,renderer,baked:'a'.repeat(32),round:1,lamps:[],glowState:{items:[],bulbs:[]},
    look:{sky:[0,0,0],palettes:{hemi:palette,env:palette},bounce:{direction:[0,1,0],rgb:[0,0,0]}},
    day:{cookSource:()=>({cache:null,current:{sun:{rgb:[0,0,0]}}})},reflections:{texture:null}};
-  const scene={version:1,views:[{name:'test',camera,limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]},packer=createPacker();
+  const scene={version:2,views:[{name:'test',camera,limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]},packer=createPacker();
   await writeCookedLight({source,scene,packer,pause});
-  const result=packer.finish(scene,{baked:source.baked,round:1}),saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene)));
+  const result=await unpackPack(await packer.finish(scene,{baked:source.baked,round:1})),saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene)));
   const rebuilt=await rebuildSky(saved.light,{files:result.files,readArray,renderer,pause});await rebuilt.ready;
   return {rebuilt,saved};
  }

@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = r"""
+import {unpackPack} from '/tests/cooked_helpers.js';
 import * as THREE from '/static/vendor/three-r187/three.module.js';
 import {WebGLArrayRenderTarget} from '/static/vendor/three-r187/three.core.js';
 import {createPacker,readArray} from '/static/twin/cooked/format.js';
@@ -40,9 +41,9 @@ try {
   ['Centre','Min','Max','Avg'].forEach((name,i)=>uniforms['bakedPlace'+name]=h.group.uniforms[i]);
   const palette={up:[1,2,3],side:[.5,1,1.5],down:[0,0,0]},look={sky:[0,0,0],palettes:{hemi:palette,env:palette},bounce:{direction:[0,1,0],rgb:[1,2,3]}};
   const source={renderer,scene:new THREE.Scene(),baked:'a'.repeat(32),look,lamps:[],time:null,day:{cookSource:()=>({cache,current:{sun:{direction:[0,1,0],rgb:[1,2,3]}}})},reflections:{texture:target.texture,tableCapacity:32,uniforms,stats:()=>({size:4,maxLod:2,format})}};
-  const scene={version:1,views:[{name:'test',camera:{position:[0,1,3],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100},limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]},packer=createPacker();
+  const scene={version:2,views:[{name:'test',camera:{position:[0,1,3],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100},limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]},packer=createPacker();
   await writeCookedLight({scene,packer,source,pause:async()=>{}});
-  const finished=packer.finish(scene,{baked:source.baked,round:1}),saved=JSON.parse(new TextDecoder().decode(finished.files.get(finished.cook.scene))),options={files:finished.files,readArray};
+  const finished=await unpackPack(await packer.finish(scene,{baked:source.baked,round:1})),saved=JSON.parse(new TextDecoder().decode(finished.files.get(finished.cook.scene))),options={files:finished.files,readArray};
   const rebuilt=rebuildReflections(saved.light,options),sun=rebuildSun(saved.light,options);
   uploadReflections(renderer,rebuilt);renderer.initTexture(sun.texture);
   for(let level=0;level<3;level++)for(let layer=0;layer<3;layer++) {

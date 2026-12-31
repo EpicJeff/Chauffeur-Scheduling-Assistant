@@ -3,14 +3,14 @@ import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {mountTierMenu} from '../quality_menu.js';
 import {QUALITY_STORAGE} from '../twin_tiers.js';
 import {configureHouseRenderer} from '../renderer_settings.js';
-import {loadingPause} from '../loading_budget.js';
 import {validateBaked} from '../baked/format.js';
 import {createTileStore} from '../baked/tile_store.js';
 import {createLightSum, lightSumSupported} from '../baked/sum.js';
 import {rebuildTextures, rebuildMaterial} from './materials.js';
-import {rebuildSun, rebuildReflections, uploadReflections, rebuildGlow, rebuildLamps, applySum} from './light.js';
+import {prepareLightArrays, rebuildSun, rebuildReflections, uploadReflections, rebuildGlow, rebuildLamps, applySum} from './light.js';
 import {rebuildSky} from './sky.js';
-import {loadCooked, cookedError, messages} from './loader.js';
+import {createSumLoop} from './sum_loop.js';
+import {loadCooked, cookedError, messages, fileAddress} from './loader.js';
 
 export const base = () => window.chfBase ?? '../';
 export const api = (path, init) => {
@@ -27,6 +27,18 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
         if (row.gpuTypes?.[name]) attr.gpuType = row.gpuTypes[name];
         return [name, attr];
       })));
+      const position = attributes.at(-1).position;
+      const box = new THREE.Box3(), point = new THREE.Vector3();
+      for (let i = 0; i < position.count; i++) {
+          point.fromBufferAttribute(position, i); box.expandByPoint(point);
+          if (i % 4096 === 0) await pause();
+      }
+      const center = box.getCenter(new THREE.Vector3()); let radius2 = 0;
+      for (let i = 0; i < position.count; i++) {
+          point.fromBufferAttribute(position, i); radius2 = Math.max(radius2, center.distanceToSquared(point));
+          if (i % 4096 === 0) await pause();
+      }
+      position._cookedSphere = new THREE.Sphere(center, Math.sqrt(radius2));
       await pause();
     }
     const depth = new THREE.Group(); depth.name = 'Baked depth pass'; depth.renderOrder = -Infinity; scene.add(depth);
@@ -37,7 +49,8 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
             const geometry = new THREE.BufferGeometry(); geometries.add(geometry);
             for (const [name, attr] of Object.entries(attributes[draw.geometry])) geometry.setAttribute(name, attr);
             if (shown.index) geometry.setIndex(new THREE.BufferAttribute(readArray(shown.index, files), 1));
-            geometry.computeBoundingSphere();
+            // Bounds are shared by all index variants. Slice the scan below.
+            geometry.boundingSphere = attributes[draw.geometry].position._cookedSphere;
             return {geometry, material:materials[shown.material]};
         });
         for (const row of draw.diffusers ?? []) diffusers.push({...row, base:readArray(row.base,files), attribute:attributes[draw.geometry].color});
@@ -60,11 +73,17 @@ export async function rebuildDraws(saved, {readArray, files, materials, scene, p
         mesh.name = draw.name; mesh.layers.mask = draw.layers; mesh.renderOrder = draw.renderOrder;
         mesh.matrixAutoUpdate = false; mesh.matrix.fromArray(draw.matrix);
         (draw.pass === 'depth' ? depth : scene).add(mesh);
-        rows.push({mesh, variants, pass:draw.pass}); await pause();
+        rows.push({mesh, variants, pass:draw.pass, bulb:draw.bulb}); await pause();
     }
-    return {rows, geometries, diffusers, show(view) {
-        for (const {mesh, variants} of rows) {
-            const next = variants[view]; mesh.visible = !!next;
+    let shownView = 0, unlit = new Set();
+    const isShown = row => !!row.variants[shownView] && !unlit.has(row.bulb);
+    return {rows, geometries, diffusers, setBulbs(bulbs) {
+        unlit = new Set(bulbs.filter(bulb => !bulb.on).map(bulb => bulb.key));
+        for (const row of rows) if (row.bulb) row.mesh.visible = isShown(row);
+    }, show(view) {
+        shownView = view;
+        for (const row of rows) {
+            const {mesh, variants} = row, next = variants[view]; mesh.visible = isShown(row);
             if (next) {mesh.geometry = next.geometry; mesh.material = next.material;}
         }
     }, dispose() {
@@ -77,7 +96,7 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
     const started = performance.now(), lifetime = new AbortController();
     const status = text => {const node = document.getElementById('twin-status'); if (node) {node.textContent = text; node.hidden = !text;}};
     let disposed = false, failed = false, dirty = true, pending = 0, starTimer, draws, textures = [], materials = [],
-        sum, store, sun, reflections, glow, sky, lamps, loaded, compileMs = 0, loadMs = 0, longestStallMs = 0;
+        sum, sumLoop, orbiting = false, store, sun, reflections, glow, sky, lamps, loaded, compileMs = 0, fetchMs = 0, sumMs = 0, uploadMs = 0, loadMs = 0, longestStallMs = 0, longestStallIn = '', phase = 'fetch';
     const renderer = new THREE.WebGLRenderer({antialias:true});
     configureHouseRenderer(renderer);
     renderer.shadowMap.enabled = false;
@@ -85,13 +104,21 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = false;
-    const pause = loadingPause({signal:lifetime.signal});
+    function record(duration, where = phase) {
+        if (duration > longestStallMs) {longestStallMs = duration; longestStallIn = where;}
+    }
+    const yieldTurn = () => new Promise(resolve => setTimeout(resolve, 0));
+    let sliceStart = performance.now();
+    const pause = async () => {
+        check(); const elapsed = performance.now() - sliceStart;
+        if (elapsed >= 12) {await yieldTurn(); sliceStart = performance.now(); check();}
+    };
     // Observe event-loop lateness, rather than counting network/async compile
     // waits as CPU stalls. Synchronous drawing is measured directly below.
     let probeAt = performance.now();
     const stallProbe = setInterval(() => {
         const now = performance.now();
-        longestStallMs = Math.max(longestStallMs, Math.max(0, now - probeAt - 50));
+        record(Math.max(0, now - probeAt - 50));
         probeAt = now;
     }, 50);
     const options = {signal:lifetime.signal};
@@ -111,12 +138,8 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
         pending = 0; if (disposed || failed) return;
         try {
             const at = performance.now();
-            const before = sum?.progress;
-            const more = sum?.step({still:true, moving:false});
-            if (sum?.problems.length) throw cookedError('light');
-            if (dirty || before !== sum?.progress) {dirty = false; draw();}
-            longestStallMs = Math.max(longestStallMs, performance.now() - at);
-            if (more || !sum?.settled) render(false);
+            if (dirty) {dirty = false; draw();}
+            record(performance.now() - at, 'draw');
         } catch (error) {fail(error);}
     }
     function render(changed = true) {dirty ||= changed; if (!disposed && !failed && !pending) pending = requestAnimationFrame(tick);}
@@ -183,7 +206,8 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
     const observer = new ResizeObserver(resize); observer.observe(el);
     const handle = {ready:null, readyState:false, settled:() => handle.readyState && !failed && !!sum?.settled && !pending,
         views:[], view:null, camera, controls, renderer, scene, lamps:[], key:null, go, render,
-        setLamps(list) {check(); lamps.setLamps(list); render();}, dispose,
+        setLamps(list) {check(); lamps.setLamps(list); draws.setBulbs(lamps.bulbs); render();
+            sumLoop.run().catch(error => {if (!disposed) fail(error);});}, dispose,
         stats() {
             const arrays = new Set(); let bufferBytes = sum?.stats().graphicsBytes.instanceBuffers ?? 0;
             for (const g of draws?.geometries ?? []) for (const a of [...Object.values(g.attributes), g.index].filter(Boolean)) arrays.add(a.array);
@@ -195,14 +219,17 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
             return {drawCalls:renderer.info.render.calls, triangles:renderer.info.render.triangles,
                 programs:renderer.info.programs?.length ?? 0, geometries:renderer.info.memory.geometries,
                 textures:renderer.info.memory.textures, textureBytes:textureBytes(), bufferBytes,
-                loadMs, compileMs, longestStallMs, files:loaded?.cook.files.length ?? 0, bytes:loaded?.bytes ?? 0};
+                loadMs, fetchMs, sumMs, uploadMs, compileMs, longestStallMs, longestStallIn, files:loaded?.cook.files.length ?? 0, bytes:loaded?.bytes ?? 0};
         }};
+    controls.addEventListener('start', () => {orbiting = true;});
+    controls.addEventListener('end', () => {orbiting = false; sumLoop?.changed();});
     controls.addEventListener('change', () => {if (handle.readyState) render();});
     renderer.domElement.addEventListener('webglcontextlost', event => {event.preventDefault(); fail(cookedError('lost'));}, options);
     signal?.addEventListener('abort', dispose, {once:true});
     handle.ready = (async () => {
         try {
-            loaded = await load({api:request, signal:lifetime.signal, status, pause}); check();
+            loaded = await load({api:request, address:path => fileAddress(path, {base:typeof root === 'function' ? root() : root}), signal:lifetime.signal, status, pause}); check();
+            fetchMs = performance.now() - started; phase = 'rebuild'; sliceStart = performance.now();
             handle.key = loaded.cook.key; handle.views = loaded.scene.views.map(v => v.name);
             const saved = loaded.scene, light = saved.light;
             if (!light.sum || light.sum.baked !== loaded.cook.baked) throw cookedError('damaged');
@@ -212,10 +239,17 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
             if (manifest.key !== light.sum.baked) throw cookedError('light');
             if (!lightSumSupported(renderer, manifest).ok) throw cookedError('unsupported');
             const input = {files:loaded.files, readArray:loaded.readArray};
+            input.joined = await prepareLightArrays(light, input, pause);
             sun = rebuildSun(light, input); reflections = rebuildReflections(light, input);
+            phase = 'reflection upload'; const reflectionUploadAt = performance.now();
             uploadReflections(renderer, reflections);
+            uploadMs += performance.now() - reflectionUploadAt; record(performance.now() - reflectionUploadAt);
+            await pause(); phase = 'rebuild';
             store = createTileStore({key:manifest.key, layers:manifest.layers, base:typeof root === 'function' ? root() : root});
-            sum = createLightSum({renderer, manifest, store, direct:sun.direct, onChange:() => {if (handle.readyState) render();}});
+            sum = createLightSum({renderer, manifest, store, direct:sun.direct, onChange:() => {sumLoop?.changed(); if (handle.readyState) render();}});
+            sumLoop = createSumLoop({sum, signal:lifetime.signal, moving:() => orbiting,
+                check:() => {check(); if (sum.problems.length) throw cookedError('light');},
+                onProgress:duration => {record(duration, 'sum'); if (handle.readyState) render();}, yieldTurn});
             applySum(light, sum);
             const look = light.renderer;
             renderer.toneMapping = look.toneMapping; renderer.toneMappingExposure = look.exposure;
@@ -230,26 +264,61 @@ export function mountCooked(el, {api:request = api, base:root = base, signal, lo
             for (const row of saved.materials) {materials.push(rebuildMaterial(row, {textures, bindings:saved.bindings,
                 sum, manifest, reflections, placeGroup:reflections?.placeGroup})); await pause();}
             draws = await rebuildDraws(saved, {...input, materials, scene, pause});
-            lamps = rebuildLamps(light, {sum, glow, diffusers:draws.diffusers}); handle.lamps = lamps.lamps;
+            lamps = rebuildLamps(light, {sum, glow, diffusers:draws.diffusers}); handle.lamps = lamps.lamps; draws.setBulbs(lamps.bulbs);
             sky = await rebuildSky(light, {...input, renderer, pause}); scene.background = sky.background; scene.add(sky.object);
             await sky.ready; check(); loaded.release?.(); resize(); go(handle.views[0]);
             status('Adding up the cooked lamp light…');
-            const deadline = performance.now() + 120000;
-            while (!sum.settled) {
-                check(); sum.step({still:true});
-                if (sum.problems.length || performance.now() > deadline) throw cookedError('light');
-                await new Promise(resolve => setTimeout(resolve, 16));
-            }
+            phase = 'sum'; const sumStart = performance.now();
+            const sumTimeout = setTimeout(() => lifetime.abort(cookedError('light')), 120000);
+            try {await sumLoop.run();} finally {clearTimeout(sumTimeout);}
+            sumMs = performance.now() - sumStart;
             status('Preparing the cooked house shaders…');
-            const compileStart = performance.now();
+            phase = 'compile'; const compileStart = performance.now();
             for (let i = 0; i < handle.views.length; i++) {
                 check(); go(handle.views[i]);
                 if (renderer.compileAsync) await renderer.compileAsync(scene, camera); else renderer.compile(scene, camera);
-                // Upload every index now, including views not yet shown to the person.
-                draw(); await pause();
+                await pause();
             }
             compileMs = performance.now() - compileStart;
-            go(handle.views[0]); draw();
+            phase = 'upload'; const uploadStart = performance.now();
+            // Initialize material textures one at a time before the first draw.
+            const uploads = new Set(textures);
+            scene.traverse(node => {
+                for (const value of Object.values(node.material ?? {})) if (value?.isTexture) uploads.add(value);
+                for (const u of Object.values(node.material?.uniforms ?? {})) if (u.value?.isTexture) uploads.add(u.value);
+            });
+            for (const texture of uploads) {
+                check(); const at = performance.now(); renderer.initTexture?.(texture);
+                record(performance.now() - at, 'texture upload'); await yieldTurn();
+            }
+            // A small draw uploads one geometry/index variant, rather than all
+            // variants on the first whole-house draw. Restore every visibility.
+            const visibility = new Map(); scene.traverse(node => {if (node.isMesh || node.isPoints || node.isLine) visibility.set(node, node.visible);});
+            const background = scene.background; scene.background = null;
+            try {
+                for (let view = 0; view < handle.views.length; view++) {
+                    go(handle.views[view]);
+                    const shown = new Map([...visibility.keys()].map(node => [node, node.visible]));
+                    for (const node of visibility.keys()) node.visible = false;
+                    for (const [node, visible] of shown) {
+                        if (!visible) continue;
+                        check(); node.visible = true; const at = performance.now();
+                        const scissorTest = renderer.getScissorTest?.(), scissor = renderer.getScissor?.(new THREE.Vector4());
+                        try {
+                            renderer.setScissor?.(0, 0, 1, 1); renderer.setScissorTest?.(true);
+                            renderer.render(scene, camera);
+                        } finally {
+                            if (scissor) renderer.setScissor(scissor);
+                            if (scissorTest !== undefined) renderer.setScissorTest(scissorTest);
+                            node.visible = false;
+                        }
+                        record(performance.now() - at, 'buffer upload'); await yieldTurn();
+                    }
+                    for (const [node, visible] of shown) node.visible = visible;
+                }
+            } finally {scene.background = background; for (const [node, visible] of visibility) node.visible = visible;}
+            uploadMs += performance.now() - uploadStart;
+            go(handle.views[0]); const firstDraw = performance.now(); draw(); record(performance.now() - firstDraw, 'first draw');
             loadMs = performance.now() - started; clearInterval(stallProbe); handle.readyState = true;
             renderer.domElement.style.visibility = ''; status('');
             if (light.sky?.stars?.visible) {

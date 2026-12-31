@@ -7,7 +7,8 @@ from test_twin_baked_layout_js import run
 from tools.demo_seed import COOKED_VIEWER_FIXTURE as FIXTURE
 
 SCRIPT = r"""
-const {loadCooked,messages}=await import(file('static/twin/cooked/loader.js'));
+const {messages}=await import(file('static/twin/cooked/loader.js'));
+const {plainLoad:loadCooked}=await import(file('tests/cooked_helpers.js'));
 const {rebuildDraws}=await import(file('static/twin/cooked/viewer.js'));
 const {rebuildMaterial}=await import(file('static/twin/cooked/materials.js'));
 const {chosenViewer}=await import(file('static/twin/viewer_start.js'));
@@ -59,7 +60,7 @@ const counters={lamps:[],steps:0,disposed:0};let supported=true;
 registerHooks({resolve(spec,ctx,next){
  if(ctx.parentURL?.endsWith('/cooked/viewer.js')&&spec==='../baked/sum.js')return {shortCircuit:true,url:data(`
   export const lightSumSupported=()=>({ok:globalThis.supportedFlag});
-  export function createLightSum(){let left=0;return {texture:null,problems:[],get settled(){return !left;},
+  export function createLightSum(){let left=0;return {texture:null,problems:[],get settled(){return !left;},get progress(){return globalThis.sumCounters.steps;},
    setSky(){},setFill(){},setSun(){},setLamp(...v){globalThis.sumCounters.lamps.push(v);left=2;},
    step(){globalThis.sumCounters.steps++;left=Math.max(0,left-1);return !!left;},stats:()=>({graphicsBytes:{}}),
    dispose(){globalThis.sumCounters.disposed++;}};}`)};
@@ -68,11 +69,11 @@ registerHooks({resolve(spec,ctx,next){
 }});
 globalThis.supportedFlag=true;globalThis.sumCounters=counters;
 globalThis.Renderer.prototype.compileAsync=()=>Promise.resolve();
-const OriginalRenderer=globalThis.Renderer;
-globalThis.Renderer=class extends OriginalRenderer{
- constructor(){super();this.info.memory={geometries:0,textures:0};this.info.programs=[];}
- compileAsync(){return Promise.resolve();}
+const originalRender=globalThis.Renderer.prototype.render;
+globalThis.Renderer.prototype.render=function(...args){
+ originalRender.apply(this,args);this.info.memory={geometries:0,textures:0};this.info.programs=[];
 };
+const {plainLoad}=await import(file('tests/cooked_helpers.js'));
 const {mountCooked,bootCooked}=await import(file('static/twin/cooked/viewer.js'));
 const {mountTierMenu}=await import(file('static/twin/quality_menu.js'));
 const {messages}=await import(file('static/twin/cooked/loader.js'));
@@ -80,11 +81,12 @@ const {messages}=await import(file('static/twin/cooked/loader.js'));
 const f=await fixture();
 const response=async path=>path==='api/house/cooked'?Response.json(f.packed.cook):path.startsWith('api/house/baked/')?Response.json(manifest):new Response(f.packed.files.get(path.split('/').at(-1)));
 const el=document.createElement('div');document.body.append(el);el.clientWidth=128;el.clientHeight=128;
-const handle=mountCooked(el,{api:response,base:'http://test/'});await handle.ready;
+const handle=mountCooked(el,{api:response,base:'http://test/',load:plainLoad});await handle.ready;
+for(const name of ['fetchMs','sumMs','uploadMs','compileMs','longestStallMs'])assert(Number.isFinite(handle.stats()[name]),name);assert.equal(typeof handle.stats().longestStallIn,'string');
 assert(handle.readyState);assert.deepEqual(handle.views,['overview','kitchen']);assert(handle.settled());
 handle.go('kitchen');tick();assert(handle.settled());assert.equal(handle.view,'kitchen');assert.equal(handle.controls.minDistance,1);
 for(const change of [{id:'lamp',on:false},{id:'lamp',on:true},{id:'lamp',on:true,rgb:[.2,.4,.8]}]){
- handle.setLamps([change]);assert(!handle.settled());for(let i=0;i<4;i++)tick();assert(handle.settled());
+ handle.setLamps([change]);assert(!handle.settled());for(let i=0;i<4;i++){await new Promise(r=>setTimeout(r,0));tick();}assert(handle.settled());
 }
 const steps=counters.steps;for(let i=0;i<10;i++)tick();assert.equal(counters.steps,steps,'no idle frames');
 assert.deepEqual(counters.lamps.at(-1),['lamp',[.2,.4,.8]]);
@@ -93,7 +95,7 @@ assert.equal(counters.disposed,1);handle.dispose();assert.equal(counters.dispose
 for(const kind of ['absent','damaged','light','unsupported']){
  globalThis.supportedFlag=kind!=='unsupported';
  const request=async path=>kind==='absent'?new Response('',{status:404}):kind==='damaged'?Response.json({}):kind==='light'&&path.startsWith('api/house/baked/')?new Response('',{status:404}):response(path);
- const view=mountCooked(el,{api:request,base:'http://test/'});await assert.rejects(view.ready,e=>e.message===messages[kind]);
+ const view=mountCooked(el,{api:request,base:'http://test/',load:plainLoad});await assert.rejects(view.ready,e=>e.message===messages[kind]);
  document.getElementById('twin-quality-menu').hidden=true;
  const unmenu=mountTierMenu('cooked','cooked');const toggle=document.getElementById('twin-tier');click(toggle);
  assert(!document.getElementById('twin-quality-menu').hidden);assert.equal(toggle.disabled,false);unmenu();view.dispose();

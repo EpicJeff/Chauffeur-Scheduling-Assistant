@@ -1,6 +1,7 @@
 """Cook-only fallback pieces use saved light and independent lamp ranges."""
 from test_twin_baked_layout_js import run
 SCRIPT = r"""
+const {unpackPack}=await import(file('tests/cooked_helpers.js'));
 const {writeCookedScene}=await import(file('static/twin/cooked/writer.js'));
 const {readArray,validateScene}=await import(file('static/twin/cooked/format.js'));
 const {rebuildMaterial}=await import(file('static/twin/cooked/materials.js'));
@@ -32,7 +33,7 @@ const camera={position:[0,4,9],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100}
 const snapshot=()=>nodes.map(n=>({g:n.geometry,m:n.material,attrs:Object.entries(n.geometry.attributes).map(([key,a])=>[key,a,[...a.array]]),visible:n.visible}));let final;
 const views=[{name:'overview',camera,show(){top.visible=false;}},{name:'cut',camera,show(){top.visible=true;final=snapshot();}}];
 const {scene,packer}=await writeCookedScene({source,views,pause:async()=>{}});assert.deepEqual(snapshot(),final);
-const packed=packer.finish(scene,{baked:'a'.repeat(32),round:1});
+const packed=await unpackPack(await packer.finish(scene,{baked:'a'.repeat(32),round:1}));
 for(const r of scene.report){assert.deepEqual(r.left.filter(x=>x.reason!=='light writer').map(x=>x.name).sort(),['flame','marker','smoke','unknown']);assert(r.left.find(x=>x.name==='flame').reason.startsWith('not in this test'));assert(r.left.find(x=>x.name==='unknown').reason.includes('hook'));}
 assert.equal(scene.report[1].triangles-scene.report[0].triangles,2);
 const glass=scene.draws.find(d=>scene.materials[d.show[0]?.material]?.options.rich==='glass');assert(glass);
@@ -67,7 +68,7 @@ const alpha=m();alpha.alphaMap=new THREE.DataTexture(new Uint8Array([255,128,255
 const alphaHost=new THREE.Scene(),alphaMesh=new THREE.Mesh(new THREE.PlaneGeometry(),alpha);alphaHost.add(alphaMesh);
 const alphaSource={...source,scene:alphaHost,frame:{color:[],depth:[],plantNodes:[],nodes:[alphaMesh]}};
 const alphaCook=await writeCookedScene({source:alphaSource,views:[{name:'alpha',camera,show(){}}],pause:async()=>{}});
-const alphaPacked=alphaCook.packer.finish(alphaCook.scene,{baked:'a'.repeat(32),round:1});
+const alphaPacked=await unpackPack(await alphaCook.packer.finish(alphaCook.scene,{baked:'a'.repeat(32),round:1}));
 const {rebuildTextures}=await import(file('static/twin/cooked/materials.js'));
 const alphaTextures=await rebuildTextures(alphaCook.scene,alphaPacked.files,{readArray});
 const alphaSaved=alphaCook.scene.materials.find(m=>m.options.kind==='glass');assert(alphaSaved);assert.equal(alphaSaved.maps.alphaMap,0);
@@ -77,6 +78,13 @@ const realSource={...source,glowState:{bulbs:[{key:'fixture:lamp-1#light-1',laye
 const shade=m();shade.userData={fixtureModelGlowIds:['lamp-1']};shade.emissive.setRGB(1,1,1);
 const shadeCook=await cookLowPiece(new THREE.Mesh(new THREE.PlaneGeometry(),shade),{material:shade,start:0,end:6},realSource,camera,async()=>{});
 assert.deepEqual(shadeCook.userData.cookedDiffusers.map(r=>r.lamps),[['group']],'a fixture finds its own lamp only');
+const modelShade=await cookLowPiece(new THREE.Mesh(new THREE.PlaneGeometry(),shade),{material:shade,start:0,end:6},{...realSource,glowState:{bulbs:[{...realSource.glowState.bulbs[0],key:'fixture:other'}]},fixtures:{'fixture:other':['lamp-1']}},camera,async()=>{});
+assert.deepEqual(modelShade.userData.cookedDiffusers.map(r=>r.lamps),[['group']],'a lamp model is found by its own id');
+const trim=pane.clone(),trimMesh=new THREE.Mesh(new THREE.PlaneGeometry(),trim);trimMesh.userData.snapRanges=[{fixtureId:'lamp-1',start:0,count:4}];
+assert.deepEqual((await cookLowPiece(trimMesh,{material:trim,start:0,end:6},realSource,camera,async()=>{})).userData.cookedDiffusers,[],'glass beside the shade does not glow');
+const attic=new THREE.Group();attic.name='main-house:roof';const onRoof=new THREE.Mesh(new THREE.PlaneGeometry(),m());attic.add(onRoof);
+const roofCook=await cookLowPiece(onRoof,{material:onRoof.material,start:0,end:6},{...source,reflections:{...source.reflections,placeForPoint:()=>1}},camera,async()=>{});
+const outside=frozenLight(source,0,new THREE.Vector3(0,0,1));assert([...roofCook.geometry.attributes.color.array.slice(0,3)].every((v,i)=>Math.abs(v-outside[i])<1e-6),'roof pieces take the light outside');
 const {solarWave}=await import(file('static/twin/live/energy.js'));
 const panel=m();panel.transparent=true;panel.userData={viewingOpaque:true,baseOpacity:1};solarWave(panel);
 const parkedPlane=new THREE.Plane(new THREE.Vector3(0,-1,0),304800);panel.clippingPlanes=[parkedPlane];
@@ -86,10 +94,29 @@ const extraCook=await writeCookedScene({source:{...source,scene:extraHost,frame:
 assert.deepEqual(extraCook.scene.report[0].left.filter(x=>x.reason!=='light writer'),[]);
 const rows=extraCook.scene.materials,panelRow=rows.find(r=>!Object.keys(r.maps).length),screenRow=rows.find(r=>r.maps.map!==undefined);
 assert.equal(panelRow.params.transparent,false,'an opaque piece is drawn opaque');assert.equal(panelRow.params.clippingPlanes,null,'a parked cut plane is not saved');assert.deepEqual(panel.clippingPlanes,[parkedPlane]);
-const extraPacked=extraCook.packer.finish(extraCook.scene,{baked:'a'.repeat(32),round:1});
+const extraPacked=await unpackPack(await extraCook.packer.finish(extraCook.scene,{baked:'a'.repeat(32),round:1}));
 const screenDraw=extraCook.scene.draws.find(d=>d.show[0].material===rows.indexOf(screenRow));
 assert.deepEqual([...readArray(extraCook.scene.geometries[screenDraw.geometry].attributes.color,extraPacked.files).slice(0,3)],[.5,.5,.5],'a screen shows only its picture');
 assert.deepEqual([...readArray(extraCook.scene.textures[screenRow.maps.map].source,extraPacked.files)],[255,0,0,255]);
+// The bulbs lamps show: their own draw, on or off with the lamp, none on a hidden floor.
+const bulbHost=new THREE.Scene(),bulbAt=(x,on)=>{const b=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshBasicMaterial({color:0xff0000,toneMapped:false}));b.position.x=x;b.visible=on;b.renderOrder=3;bulbHost.add(b);return b;};
+const lit=[bulbAt(1,true),bulbAt(2,true)],dark=bulbAt(3,false);let upstairs=true;bulbHost.updateMatrixWorld(true);
+const state=(key,layer,on)=>({key,layer,on,rgb:[1,1,1],level:on?1:0,onRgb:[1,1,1],onLevel:1});
+const shape=(node,key,layer)=>({node,key,layer,placed:node!==dark||upstairs,rgb:[0,.5,2]});
+const bulbCook=await writeCookedScene({source:{...source,scene:bulbHost,frame:{color:[],depth:[],plantNodes:[],nodes:[]},
+ glowState:{items:[],bulbs:[state('a1','group',true),state('a2','group',true),state('b1','b',false)]},
+ bulbShapes:()=>[shape(lit[0],'a1','group'),shape(lit[1],'a2','group'),shape(dark,'b1','b')]},
+ views:[{name:'all',camera,show(){upstairs=true;}},{name:'down',camera,show(){upstairs=false;}}],pause:async()=>{}});
+assert.deepEqual(bulbCook.scene.report.map(r=>r.draws),[2,1]);
+const bulbPacked=await unpackPack(await bulbCook.packer.finish(bulbCook.scene,{baked:'a'.repeat(32),round:1}));
+const bulbDraws=await rebuildDraws(bulbCook.scene,{files:bulbPacked.files,readArray,materials:bulbCook.scene.materials.map(row=>rebuildMaterial(row,{bindings:bulbCook.scene.bindings})),scene:new THREE.Scene(),pause:async()=>{}});
+const drawn=()=>bulbDraws.rows.filter(r=>r.mesh.visible).map(r=>r.bulb);
+const bulbLamps=rebuildLamps({lamps:source.lamps,glow:{items:[],bulbs:[state('a1','group',true),state('a2','group',true),state('b1','b',false)]}},{sum:{setLamp(){}}});
+bulbDraws.show(0);bulbDraws.setBulbs(bulbLamps.bulbs);assert.deepEqual(drawn(),['a1'],'only the lit lamp shows its bulbs');
+bulbLamps.setLamps([{id:'group',on:false},{id:'b',on:true}]);bulbDraws.setBulbs(bulbLamps.bulbs);assert.deepEqual(drawn(),['b1']);
+bulbDraws.show(1);assert.deepEqual(drawn(),[],'no bulb of a hidden floor, and an unlit one stays dark in another view');
+const darkRow=bulbDraws.rows.find(r=>r.bulb==='b1').variants[0].geometry.attributes;assert.deepEqual([...darkRow.color.array.slice(0,3)],[0,.5,2]);assert.equal(darkRow.position.array[0],2.5);
+bulbCook.scene.draws[0].bulb='';assert.throws(()=>validateScene(bulbCook.scene,bulbPacked.cook),/unknown bulb/);
 console.log('PASS fallback ledger, glass places/pose, light, pool, independent lamp ranges/groups, caps, metadata, immutability and <=3 builders; draws',scene.report.map(r=>r.draws));
 """
 if __name__ == '__main__':

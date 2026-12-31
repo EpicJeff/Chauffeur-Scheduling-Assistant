@@ -5282,7 +5282,7 @@ async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMap
  beforeRender(){host.updateMatrixWorld(true);}};
  const {scene,packer}=await writeCookedScene({source,views,pause:async()=>{}});
  await writeCookedLight({scene,packer,source,pause:async()=>{}});
- const packed=packer.finish(scene,{baked:key,round:1});
+ const packed=await packer.finish(scene,{baked:key,round:1});
  const referenceDiffusers=[];
  // Reference glass uses Baked's builder; low references are detached CPU-lit
  // pieces made before the reader runs. The GPU gate checks their saved buffers,

@@ -80,6 +80,7 @@ console.log('PASS context loss ends the hold and keeps the newest light; stale r
 from test_twin_baked_daylight_js import NODE_SCRIPT as DAYLIGHT_NODE
 CPU = DAYLIGHT_NODE[DAYLIGHT_NODE.index('class CpuRenderer'):DAYLIGHT_NODE.index('const scene = new THREE.Scene();', DAYLIGHT_NODE.index('class CpuRenderer'))]
 COOK = r"""
+const {unpackPack}=await import(file('tests/cooked_helpers.js'));
 const F = await import(file('static/twin/cooked/format.js'));
 const {writeCookedLight} = await import(file('static/twin/cooked/light_writer.js'));
 const {rebuildSun,rebuildReflections,applySum,rebuildLamps} = await import(file('static/twin/cooked/light.js'));
@@ -129,7 +130,7 @@ function rendererFor(textureData, offered) {
 }
 const camera={position:[0,5,9],target:[0,0,0],up:[0,1,0],fov:38,near:.1,far:100};
 for(const night of [false,true])for(const format of ['R11F_G11F_B10F','RGBA16F'])for(const packed of [false,true]) {
- const packer=F.createPacker(), host=new THREE.Scene(), scene={version:1,views:[{name:'overview',camera,limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]};
+ const packer=F.createPacker(), host=new THREE.Scene(), scene={version:2,views:[{name:'overview',camera,limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]};
  const look=daylightLook({look:{sun:night?0:2,sunColor:[1,.8,.6],ambient:.5},sunDirection:[0,1,0]});
  const cache={width:2,depth:3,texture:{}},texture={image:{depth:2}}, data=new Map();
  data.set(cache.texture,[[new Uint8Array([0,1,100,255]),new Uint8Array([2,3,4,5]),new Uint8Array([255,4,2,0])]]);
@@ -144,7 +145,7 @@ for(const night of [false,true])for(const format of ['R11F_G11F_B10F','RGBA16F']
  let yields=0;await writeCookedLight({scene,packer,source,pause:async()=>{yields++;assert.deepEqual([...state],before);}});
  assert.equal(r.target,targetBefore);assert.equal(r.layer,2);assert.equal(r.level,1);assert.equal(yields,night?4:7);assert.deepEqual([...state],before);
  assert.deepEqual([r.autoClear,r.localClippingEnabled,r.info.autoReset,r.color.toArray(),r.alpha,r.viewport.toArray(),r.scissor.toArray()],original);
- const result=packer.finish(scene,{baked:source.baked,round:1}), saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene))), options={files:result.files,readArray:F.readArray};
+ const result=await unpackPack(await packer.finish(scene,{baked:source.baked,round:1})), saved=JSON.parse(new TextDecoder().decode(result.files.get(result.cook.scene))), options={files:result.files,readArray:F.readArray};
  F.validateScene(saved,result.cook);
  const rebuilt=rebuildReflections(saved.light,options), sun=rebuildSun(saved.light,options);
  levels.forEach((layers,i)=>assert.deepEqual(rebuilt.texture.mipmaps[i].data,new layers[0].constructor([...layers[0],...layers[1]])));
@@ -171,6 +172,11 @@ for(const night of [false,true])for(const format of ['R11F_G11F_B10F','RGBA16F']
 }
 const emptySource={baked:'a'.repeat(32),look:daylightLook({}),lamps:[],time:'2026-12-30T19:00:00.000Z',scene:new THREE.Scene(),renderer:{toneMapping:0,toneMappingExposure:1,outputColorSpace:'srgb'},day:{cookSource:()=>({current:{sun:{rgb:[0,0,0]}},cache:null})},reflections:{texture:null}};
 const emptyScene={};await writeCookedLight({scene:emptyScene,packer:F.createPacker(),source:emptySource});assert.equal(emptyScene.light.sun,null);assert.equal(emptyScene.light.reflections,null);assert.equal(emptyScene.light.time,emptySource.time);assert.equal(rebuildReflections(emptyScene.light,{}),null);
+const {prepareLightArrays}=await import(file('static/twin/cooked/light.js'));
+const slices=[new Uint8Array(1100000).fill(17),new Uint8Array(1100000).fill(31)];let copyPauses=0;
+const joined=await prepareLightArrays({sun:{data:slices}},{readArray:a=>a},async()=>{copyPauses++;});
+assert(copyPauses>=4);assert.deepEqual(joined.get(slices).subarray(0,1100000),slices[0]);assert.deepEqual(joined.get(slices).subarray(1100000),slices[1]);
+console.log('PASS sliced contiguous light copies');
 console.log('PASS light round trips day/night, packed/float readback, both reflection formats, renderer restoration, lamps, sum, direct draws, rich programs, module graph and all 11/10-bit patterns');
 """
 
@@ -189,16 +195,26 @@ for(const on of [true,false,true]) {
  assert.deepEqual([saved.id,saved.glow.rgb,saved.glow.level],glows.filter(x=>x[0]==='test-lamp').at(-1));
  assert.deepEqual(saved.onRgb,on?saved.rgb:tintSum([{rgb:[255,241,201],intensity:1}]).toArray());
 }
+// The shapes lamps show: linear colours, a tube scaled by its level, none for a fire.
+const shapeOf=(extra)=>({...lamp,bulb:new THREE.Mesh(),...extra});let floorShown=true;
+const linear=rgb=>new THREE.Color().setRGB(...rgb.map(v=>v/255),THREE.SRGBColorSpace);
+h.viewer.lamps([shapeOf({}),shapeOf({key:'tube',glow:{}}),shapeOf({key:'dark',glow:{},intensity:0}),shapeOf({key:'fire',objectSource:{fire:true}}),lamp],
+ l=>l.intensity>0,{placed:()=>floorShown,gain:2});await h.tick();
+const shapes=h.viewer.cookSource().bulbShapes;let found=shapes();
+assert.deepEqual(found.map(b=>[b.key,b.layer,b.placed]),[['invented-fixture','test-lamp',true],['tube','test-lamp',true],['dark','test-lamp',true]]);
+assert.deepEqual(found.map(b=>b.rgb),[linear(lamp.rgb).multiplyScalar(2),linear(lamp.rgb).multiplyScalar(1.4),linear([255,241,201]).multiplyScalar(2)].map(c=>c.toArray()));
+floorShown=false;assert(shapes().every(b=>!b.placed),'asked again for every view');
 h.viewer.dispose();console.log('PASS actual viewer lamp snapshot on/off, default on colour, shared sum/glow arithmetic');
 """
 
 DIRECT = DAYLIGHT_NODE[:DAYLIGHT_NODE.index('// Unmoved sun does no work')] + r"""
+const {unpackPack}=await import(file('tests/cooked_helpers.js'));
 const {createPacker,readArray}=await import(file('static/twin/cooked/format.js'));
 const {rebuildSun}=await import(file('static/twin/cooked/light.js'));
 const pack=createPacker(),page=manifest.page,layers=manifest.pages;
 const rows=Array.from({length:layers},()=>pack.array(new Uint8Array(page*page).fill(255)));
-const saved={version:1,views:[{name:'test',camera:{position:[0,1,3],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100},limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]};
-const packed=pack.finish(saved,{baked:'a'.repeat(32),round:1});
+const saved={version:2,views:[{name:'test',camera:{position:[0,1,3],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100},limits:{}}],geometries:[],textures:[],materials:[],draws:[],bindings:{},light:{},report:[{draws:0,triangles:0,left:[]}]};
+const packed=await unpackPack(await pack.finish(saved,{baked:'a'.repeat(32),round:1}));
 const sun=rebuildSun({sun:{page,layers,data:JSON.parse(JSON.stringify(rows)),direction:dlClear.sun.direction,rgb:dlClear.sun.rgb}},{files:packed.files,readArray});
 const slots=[{page:0,x:2,y:4,slotX:8,slotY:9},{page:0,x:5,y:6,slotX:1,slotY:2},{page:1,x:3,y:4,slotX:6,slotY:7},{page:0,x:0,y:1,slotX:2,slotY:3}];
 function recorder(){const draws=[];return {draws,render(s,c){const m=s.children[0],g=m.geometry,u=m.material.uniforms;draws.push({vertex:m.material.vertexShader,fragment:m.material.fragmentShader,defines:m.material.defines,layer:u.inputLayer.value,rgb:u.sunRgb.value.toArray(),target:u.targetSize.value,tile:u.tileSize.value,instances:g.instanceCount,data:[...g.attributes.sourceSlot.data.array.slice(0,g.instanceCount*4)]});}};}

@@ -67,6 +67,23 @@ function replacement(material, clear, source) {
     return result;
 }
 
+// A lamp's small glowing shape: world space, its colour in the corners, so that
+// all shapes of one lamp share a draw the reader can hide with the lamp.
+export function cookBulb({node, rgb}) {
+    const source=node.geometry, old=node.material, geometry=new THREE.BufferGeometry();
+    const position=source.attributes.position.clone().applyMatrix4(node.matrixWorld), count=position.count;
+    const tint=node.visible && old.vertexColors ? source.attributes.color : null;
+    const colour=node.visible ? old.color.toArray() : rgb, colours=new Float32Array(count*3);
+    for(let i=0;i<count;i++) for(let c=0;c<3;c++) colours[i*3+c]=colour[c]*(tint?tint.getComponent(i,c):1);
+    geometry.setAttribute('position',position).setAttribute('color',new THREE.BufferAttribute(colours,3));
+    geometry.setIndex(source.index ? [...source.index.array] : Array.from({length:count},(_,i)=>i));
+    const material=new THREE.MeshBasicMaterial({color:0xffffff,vertexColors:true});
+    for(const key of fields) material[key]=old[key];
+    for(const [name,{uniforms,patch}] of environmentBindings(old).bindings) bindEnvironmentMaterial(material,name,uniforms,patch);
+    const result=new THREE.Mesh(geometry,material);result.renderOrder=node.renderOrder;result.layers.mask=node.layers.mask;
+    return result;
+}
+
 // Detached, world-space triangle soup. Splitting every corner also separates
 // room boundaries and posed normals without changing the source attributes.
 export async function cookLowPiece(mesh, group, source, camera, pause) {
@@ -80,12 +97,16 @@ export async function cookLowPiece(mesh, group, source, camera, pause) {
     const attrs=mesh.geometry.attributes;
     const underwater=material.userData?.underwater;
     const ids=material.userData?.ownGlow ? [] : material.userData?.fixtureModelGlowIds ?? [material.userData?.fixtureModelGlow ?? mesh.userData?.fixtureModelGlow];
-    // Fixtures are known by their bare id here; a bulb's key adds a prefix and,
-    // for a fixture with several lights, the light's own id after '#'.
-    const bulbOf = (bulb,id) => bulb.key===id || bulb.key===`fixture:${id}` || bulb.key.startsWith(`fixture:${id}#`);
+    // A bulb's key may add a prefix to the fixture's id and, for a fixture with
+    // several lights, the light's own id after '#'. A model can have its own id.
+    const bulbOf = (bulb,id) => [id,`fixture:${id}`].some(name => bulb.key===name || bulb.key.startsWith(name+'#'))
+        || source.fixtures?.[bulb.key]?.includes(id);
     const matches = (lamp,id) => id && (lamp.id===id || lamp.members.includes(id)
         || source.glowState?.bulbs?.some(b=>bulbOf(b,id) && b.layer===lamp.id));
     let lamps=(source.lamps??[]).filter(l => ids.some(id=>matches(l,id)));
+    // An attic's box reaches past its sloping roof: what lies on a roof is outside.
+    let onRoof=false;
+    for(let node=mesh;node;node=node.parent) if(node.name==='roof' || node.name?.endsWith(':roof')) onRoof=true;
     const picture=glowPicture(material), unlitPicture=material.emissiveMap && material.emissiveMap!==material.map && !picture;
     const emissive=material.emissive.clone().multiplyScalar(unlitPicture ? 0 : material.emissiveIntensity);
     const boundBulbs = source.glowState?.bulbs?.filter(b=>ids.some(id=>id && bulbOf(b,id))) ?? [];
@@ -112,8 +133,8 @@ export async function cookLowPiece(mesh, group, source, camera, pause) {
         }
         const centre=vertices.reduce((p,v)=>p.add(v.p),new THREE.Vector3()).multiplyScalar(1/3);
         const normal=vertices[0].n.clone().add(vertices[1].n).add(vertices[2].n).normalize();
-        let place=source.reflections?.placeForPoint?.(centre,normal) ?? 0;
-        if(clear && source.reflections?.placeForPoint) {
+        let place=onRoof ? 0 : source.reflections?.placeForPoint?.(centre,normal) ?? 0;
+        if(clear && !onRoof && source.reflections?.placeForPoint) {
             const reverse=source.reflections.placeForPoint(centre,normal.clone().negate());
             if(material.userData.reflection?.kind==='exterior') place=0;
             else if(mesh.userData.kind==='run') place=place || reverse || source.reflections.placeForPoint(new THREE.Box3().setFromBufferAttribute(attrs.position).applyMatrix4(matrix).getCenter(new THREE.Vector3()));
@@ -140,7 +161,8 @@ export async function cookLowPiece(mesh, group, source, camera, pause) {
       for(let i=group.start;i<group.end;i+=3) {
         const vertex=mesh.geometry.index?.getX(i)??i;
         const range=mesh.userData.snapRanges?.find(r=>vertex>=r.start && vertex<r.start+r.count);
-        if(range?.fixtureId && !material.userData.ownGlow) lamps=(source.lamps??[]).filter(l=>matches(l,range.fixtureId));
+        // Other parts of a lamp model carry the fixture's id too; only its shade glows.
+        if(range?.fixtureId && ids.some(Boolean)) lamps=(source.lamps??[]).filter(l=>matches(l,range.fixtureId));
         const start=values.position.length/3;
         triangle((matrix.determinant()<0?[0,2,1]:[0,1,2]).map(k=>read(mesh.geometry.index?.getX(i+k)??i+k)));
         if(lamps.length) {

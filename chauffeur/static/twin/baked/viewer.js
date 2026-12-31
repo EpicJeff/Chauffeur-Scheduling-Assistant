@@ -1,4 +1,4 @@
-import {Vector3} from '../../vendor/three-r187/three.module.js';
+import {Color, SRGBColorSpace, Vector3} from '../../vendor/three-r187/three.module.js';
 import {CANDELA, FT} from '../twin_light_math.js';
 import {roomAt} from '../twin_floors.js';
 import {buildingGround} from '../twin_ground.js';
@@ -93,7 +93,7 @@ export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut,
     const use = {...defaults, glowItems, ...modules};
     const placeLimit = reflectionPlaceLimit(new URLSearchParams(globalThis.window?.location?.search || ''), renderer?.getContext?.());
     const lifetime = new AbortController();
-    let current, active, target, skyState, liveLamps = [], eveningLamps = [], shown = () => false;
+    let current, active, target, skyState, liveLamps = [], eveningLamps = [], shown = () => false, bulbLook = {};
     let panelLamp = null;
     let topologyDirty = false, lowFallback = false, replacementTurn = true;
     let lost = false, resumeLoad, lastStatus, fallbackReason, presentation = 0, displayed = false, retryTimer, retryAttempts = 0;
@@ -139,9 +139,9 @@ export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut,
         if (current !== active) applyLamps(current);
     }
 
-    function lamps(list, visible) {
-        if (deferLight('lamps', () => lamps(list, visible))) return;
-        liveLamps = list; shown = visible;
+    function lamps(list, visible, look = {}) {
+        if (deferLight('lamps', () => lamps(list, visible, look))) return;
+        liveLamps = list; shown = visible; bulbLook = look;
         applyLamps(active);
         if (current !== active) applyLamps(current);
     }
@@ -528,6 +528,7 @@ export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut,
         }
         const levels = new Map();
         job.cookBulbs = [];
+        job.cookFixtures = {};
         job.missingLamps.clear();
         for (const lamp of liveLamps) {
             const id = lampBakeId(lamp);
@@ -538,6 +539,7 @@ export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut,
             const level = visible ? lamp.intensity : 0, on = level > 0;
             job.cookBulbs.push({key:lamp.key, layer:job.memberLayers.get(id) ?? null, on, rgb, level,
                 onRgb:on ? [...rgb] : [255,241,201], onLevel:on ? level : 1});
+            job.cookFixtures[lamp.key] = [lamp.emitter?.fixture_id, lamp.emitter?.model_fixture_id].filter(Boolean);
             pickBakeTint(levels, id, lamp, visible, job.counts);
             const name = lamp.marker.name || lamp.marker.label || lamp.marker.entity_id || id;
             job.lampNames.set(id, name);
@@ -1063,6 +1065,16 @@ export function createBakedViewer({renderer, scene, camera, sky, cookSky, uncut,
                 }),
                 time: null,
                 glow: job.glow, glowState: structuredClone({items:job.cookGlowItems ?? [], bulbs:job.cookBulbs ?? []}),
+                // Which fixtures a bulb lights: a lamp model can have its own id.
+                fixtures: structuredClone(job.cookFixtures ?? {}),
+                // The small glowing shapes of lamps, on or off. Asked again for each
+                // view: a lamp on a hidden floor has none. rgb is what an unlit one shows once on.
+                bulbShapes: () => liveLamps.filter(lamp => lamp.bulb && !lamp.objectSource?.fire && !lamp.emitter?.fire_pit).map(lamp => {
+                    const saved = job.cookBulbs?.find(bulb => bulb.key === lamp.key);
+                    const colour = new Color().setRGB(...(lamp.intensity > 0 ? lamp.rgb : [255,241,201]).map(v => v / 255), SRGBColorSpace)
+                        .multiplyScalar((bulbLook.gain ?? 1) * (lamp.glow && lamp.intensity > 0 ? lamp.intensity : 1));
+                    return {node:lamp.bulb, key:lamp.key, layer:saved?.layer ?? null, placed:bulbLook.placed?.(lamp) ?? true, rgb:colour.toArray()};
+                }),
                 sky: cookSky?.() ?? sky?.() ?? scene.background, lightState, scene, renderer,
                 beforeRender() { for (const frame of frames) frame.beforeRender(); },
                 current: () => active === job && job.drawBaked && lightCoverAt === undefined

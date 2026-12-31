@@ -16,6 +16,7 @@ console.log('PASS real viewer cook readiness, metadata, light invalidation and d
 """
 
 SCRIPT = r"""
+const {unpackPack}=await import(file('tests/cooked_helpers.js'));
 const {writeCookedScene} = await import(file('static/twin/cooked/writer.js'));
 const {readArray} = await import(file('static/twin/cooked/format.js'));
 const {bakedMaterial} = await baked('frame_material');
@@ -51,7 +52,7 @@ let finalState;
 const show=views[2].show;views[2].show=async()=>{await show();finalState=expected();};
 let pauses=0;const {scene,packer}=await writeCookedScene({source,views,readTexture:async()=>{throw Error('unexpected texture');},pause:async()=>{pauses++;}});
 assert.deepEqual(expected(),finalState,'cook does not modify the live scene after show');assert.equal(beforeCalls,3);assert(pauses>0);
-const {cook,files}=packer.finish(scene,{baked:source.baked,round:source.round});
+const {cook,files}=await unpackPack(await packer.finish(scene,{baked:source.baked,round:source.round}));
 const draws=scene.draws.filter(d=>d.pass==='color');assert.equal(draws.length,1);const draw=draws[0];
 const positions=readArray(scene.geometries[draw.geometry].attributes.position,files);
 assert.equal(scene.geometries[draw.geometry].gpuTypes.bakedPoint,THREE.IntType);
@@ -102,7 +103,7 @@ const realViews=[{name:'overview',show(){walls[1].visible=false;}},{name:'floor'
  states.push(liveState());}}));
 const cooked=await writeCookedScene({source:published,views:realViews,readTexture:async t=>({data:t.image.data,width:1,height:1}),pause:async()=>{}});
 assert.deepEqual(liveState(),states.at(-1));
-const complete=cooked.packer.finish(cooked.scene,{baked:'a'.repeat(32),round:1});
+const complete=await unpackPack(await cooked.packer.finish(cooked.scene,{baked:'a'.repeat(32),round:1}));
 for(let v=0;v<realViews.length;v++){
  const got=cooked.scene.draws.filter(d=>['color','depth'].includes(d.pass)&&d.show[v]).map(d=>({pass:d.pass,positions:world(readArray(cooked.scene.geometries[d.geometry].attributes.position,complete.files),readArray(d.show[v].index,complete.files),d.matrix)}));
  assert.deepEqual(got,expectedViews[v]);
@@ -128,7 +129,7 @@ pm.bind(new THREE.Skeleton([bone],[new THREE.Matrix4()]),new THREE.Matrix4());bo
 const pb={mesh:pm,saved:pg.index.array,rows:[{shown:true,start:0,end:pg.index.count}]};
 const ps={color:[pb],depth:[],plantNodes:[],nodes:[],identity:{}};
 const posed=await writeCookedScene({source:ps,views:[{name:'pose',camera,async show(){}}],pause:async()=>{}});
-const pf=posed.packer.finish(posed.scene,{baked:'a'.repeat(32),round:1}),pd2=posed.scene.draws[0],pgeom=posed.scene.geometries[pd2.geometry];
+const pf=await unpackPack(await posed.packer.finish(posed.scene,{baked:'a'.repeat(32),round:1})),pd2=posed.scene.draws[0],pgeom=posed.scene.geometries[pd2.geometry];
 const pi=readArray(pd2.show[0].index,pf.files),pp=readArray(pgeom.attributes.position,pf.files),pn=readArray(pgeom.attributes.normal,pf.files);
 for(let i=0;i<pi.length;i++){
  const old=pg.index.getX(i),p=pm.getVertexPosition(old,new THREE.Vector3());
@@ -158,7 +159,7 @@ const wideSource={color:[{mesh:wideMesh,saved:wideIndex,rows:wideRows}],depth:[]
 const wideCook=await writeCookedScene({source:wideSource,pause:async()=>{},views:[
  {name:'tiny',camera,async show(){wideRows[0].shown=true;wideRows[1].shown=false;}},
  {name:'rest',camera,async show(){wideRows[0].shown=false;wideRows[1].shown=true;}}]});
-const wideFiles=wideCook.packer.finish(wideCook.scene,{baked:'a'.repeat(32),round:1});
+const wideFiles=await unpackPack(await wideCook.packer.finish(wideCook.scene,{baked:'a'.repeat(32),round:1}));
 assert(readArray(wideCook.scene.draws[0].show[0].index,wideFiles.files) instanceof Uint16Array);
 assert(readArray(wideCook.scene.draws[0].show[1].index,wideFiles.files) instanceof Uint32Array);
 console.log('PASS per-view 16/32-bit index boundary over one shared 65,538-vertex geometry');

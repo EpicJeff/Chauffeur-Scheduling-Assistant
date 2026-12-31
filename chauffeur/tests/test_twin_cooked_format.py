@@ -8,8 +8,8 @@ from services import twin_cooked_format as cooked  # noqa: E402
 
 
 def sample():
-    files = [{'id': cooked.file_id(data), 'bytes': len(data)} for data in (b'scene', b'walls', b'light')]
-    cook = {'version': 1, 'key': '', 'baked': 'a' * 32, 'round': 7, 'scene': files[0]['id'], 'files': files}
+    files = [{'id': cooked.file_id(data), 'bytes': len(data), 'gzip': False, 'unpacked': len(data)} for data in (b'scene', b'walls', b'light')]
+    cook = {'version': 2, 'key': '', 'baked': 'a' * 32, 'round': 7, 'scene': files[0]['id'], 'files': files}
     cook['key'] = cooked.cook_key(cook)
     return cook
 
@@ -32,7 +32,7 @@ def main():
     assert cooked.cook_key(turned) == cook['key'], 'the order of the files does not matter'
     for name in list(cook):
         refused(lambda c, name=name: c.pop(name))
-    for name, value in (('version', True), ('version', 2), ('key', 'b' * 32), ('key', None), ('baked', 'A' * 32), ('round', True),
+    for name, value in (('version', True), ('version', 1), ('key', 'b' * 32), ('key', None), ('baked', 'A' * 32), ('round', True),
                         ('round', -1), ('round', 8), ('scene', 'c' * 64), ('files', []), ('files', None), ('extra', 1)):
         refused(lambda c, name=name, value=value: c.update({name: value}))
     for value in ({}, None, {'id': '../x', 'bytes': 1}, {'id': 'd' * 64, 'bytes': 0},

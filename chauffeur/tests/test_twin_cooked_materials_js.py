@@ -2,6 +2,7 @@
 from test_twin_baked_layout_js import run
 
 SCRIPT = r"""
+const {unpackPack}=await import(file('tests/cooked_helpers.js'));
 const {createMaterialWriter, rebuildMaterial, rebuildTextures, encodeUniform, decodeUniform} = await import(file('static/twin/cooked/materials.js'));
 const {createPacker} = await import(file('static/twin/cooked/format.js'));
 const {bakedMaterial, bakedMaterialInputs} = await baked('frame_material');
@@ -71,8 +72,8 @@ for(const value of [1,true,new THREE.Color(.1,.2,.3),new THREE.Vector2(1,2),new 
 await assert.rejects(()=>encodeUniform(new Date(),async()=>0,'badUniform'),/badUniform/);
 // Finish the real container and reconstruct textures, rather than handing the
 // reader live source objects. This also exercises the shared packed-map path.
-Object.assign(scene,{version:1,views:[{name:'test',camera:{position:[0,3,5],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100},limits:{}}],geometries:[],draws:[],report:[{draws:0,triangles:0,left:[]}],light:{}});
-const finished=packer.finish(scene,{baked:'a'.repeat(32),round:1});
+Object.assign(scene,{version:2,views:[{name:'test',camera:{position:[0,3,5],target:[0,0,0],up:[0,1,0],fov:40,near:.1,far:100},limits:{}}],geometries:[],draws:[],report:[{draws:0,triangles:0,left:[]}],light:{}});
+const finished=await unpackPack(await packer.finish(scene,{baked:'a'.repeat(32),round:1}));
 const savedScene=JSON.parse(new TextDecoder().decode(finished.files.get(finished.cook.scene)));
 const rebuiltTextures=await rebuildTextures(savedScene,finished.files,{readArray:(await import(file('static/twin/cooked/format.js'))).readArray});
 for(const pair of roundtrips){

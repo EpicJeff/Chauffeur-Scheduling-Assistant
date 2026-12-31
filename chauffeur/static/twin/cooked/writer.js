@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {COOK_VERSION, createPacker} from './format.js';
 import {createMaterialWriter} from './materials.js';
 import {loadingPause} from '../loading_budget.js';
-import {cookLowPiece, lowPieceReason} from './low_pieces.js';
+import {cookBulb, cookLowPiece, lowPieceReason} from './low_pieces.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {environmentBindings} from '../sky/stage_haze.js';
 
@@ -91,6 +91,7 @@ export async function writeCookedScene({source, views, readTexture, pause = load
             groups.set(key, draw); geometry.draws.push(draw); scene.draws.push(draw);
             if (mesh.userData.cookedDiffusers?.length) draw.diffusers = mesh.userData.cookedDiffusers.map(row => ({...row,
                 base: packer.array(new Float32Array(row.base), {itemSize:3})}));
+            if (mesh.userData.cookedBulb) draw.bulb = mesh.userData.cookedBulb;
         }
         const rewritten = new Uint32Array(indices.length);
         let maxIndex = 0;
@@ -171,6 +172,26 @@ export async function writeCookedScene({source, views, readTexture, pause = load
                 } else await capture(mesh, pass, group, indices, view);
             }
             await wait();
+        }
+        // Lamps' glowing shapes, also of lamps that are off: one draw for each
+        // light layer and state, which the reader shows while that lamp is on.
+        const bulbs = new Map();
+        for (const row of source.bulbShapes?.() ?? []) {
+            const state = source.glowState?.bulbs.find(bulb => bulb.key === row.key);
+            if (!state || row.layer === null || !row.node.geometry?.attributes.position || !(row.node.layers.mask & 1)) continue;
+            handled.add(row.node);
+            if (!row.placed) continue;
+            const mesh = cookBulb(row), id = await materials.save(mesh.material, {pass:'low'});
+            const key = JSON.stringify([id, row.layer, state.on, mesh.renderOrder, mesh.layers.mask]);
+            if (!bulbs.has(key)) bulbs.set(key, {bulb:row.key, meshes:[]});
+            bulbs.get(key).meshes.push(mesh);
+            await wait();
+        }
+        for (const {bulb, meshes} of bulbs.values()) {
+            const [first] = meshes, merged = new THREE.Mesh(mergeGeometries(meshes.map(mesh => mesh.geometry)), first.material);
+            merged.name = 'Cooked lamp bulbs'; merged.renderOrder = first.renderOrder; merged.layers.mask = first.layers.mask;
+            merged.userData.cookedBulb = bulb;
+            await capture(merged, 'low', {key:0, material:first.material}, [...merged.geometry.index.array], view);
         }
         const plants = new Set(frames.flatMap(frame => frame.plantNodes));
         const nodes = new Set(frames.flatMap(frame => [...frame.plantNodes, ...frame.nodes]));

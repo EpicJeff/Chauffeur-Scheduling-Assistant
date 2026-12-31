@@ -3,6 +3,7 @@ import {writeCookedLight} from './light_writer.js';
 import {loadingPause} from '../loading_budget.js';
 
 export async function cookHouse({viewer, views, pause = loadingPause(), readTexture, onStep = () => {}}) {
+    if (typeof CompressionStream !== 'function') throw new Error('This browser cannot gzip a cooked house.');
     const release = viewer.holdLight();
     try {
         onStep('source');
@@ -21,7 +22,7 @@ export async function cookHouse({viewer, views, pause = loadingPause(), readText
         onStep('light');
         await writeCookedLight({scene, packer, source, pause});
         onStep('finish');
-        const files = packer.finish(scene, {baked:source.baked, round:source.round});
+        const files = await packer.finish(scene, {baked:source.baked, round:source.round});
         return {scene, packer, files};
     } finally {release();}
 }

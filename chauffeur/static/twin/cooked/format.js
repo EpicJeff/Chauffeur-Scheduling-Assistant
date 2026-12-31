@@ -2,15 +2,18 @@
 // without the house generator. No three.js in here: the PC writes with it, the
 // screen reads with it, and the tests run it in plain Node.
 //
-// cook.json  {version, key, baked, round, scene, files: [{id, bytes}]}
-//   id       SHA-256 of the file. scene is the id of the file holding the scene as JSON.
+// cook.json  {version, key, baked, round, scene, files: [{id, bytes, gzip, unpacked}]}
+//   gzip     Gzip is inside the file, never HTTP Content-Encoding. Offsets use unpacked bytes.
+//   id       SHA-256 of the stored file. scene is the id of the file holding the scene as JSON.
 //   key      see cookKey(). Two cooks with the same contents have the same key.
 //   baked    key of the finished light (lamp layers) this cook was made from; those stay in its store.
 // scene      see validateScene().
 import {BODY_UNIFORMS, STAR_UNIFORMS} from './sky_fields.js';
 
-export const COOK_VERSION = 1;
+export const COOK_VERSION = 2;
 export const MAX_FILE_BYTES = 64 * 1024 ** 2; // The upload limit of one file, as for baked light.
+export const MAX_TOTAL_BYTES = 1024 * 1024 ** 2;
+export const MAX_FILES = 4096;
 export const CHUNK_BYTES = 32 * 1024 ** 2;    // Small arrays share files of about this size.
 export const PASSES = ['depth', 'color', 'plant', 'low'];
 export const MATERIAL_TYPES = ['depth', 'baked', 'plant', 'low'];
@@ -72,20 +75,25 @@ export function sha256(bytes) {
 
 // ---- cook.json --------------------------------------------------------------
 export function cookKey({baked, round, scene, files}) {
-    const rows = files.map(({id, bytes}) => `${id}:${bytes}`).sort();
-    return sha256(new TextEncoder().encode(['cook1', baked, round, scene, ...rows].join('\n'))).slice(0, 32);
+    const rows = files.map(({id, bytes, gzip, unpacked}) => `${id}:${bytes}:${gzip ? 1 : 0}:${unpacked}`).sort();
+    return sha256(new TextEncoder().encode(['cook2', baked, round, scene, ...rows].join('\n'))).slice(0, 32);
 }
 
 export function validateCook(cook) {
-    if (!fields(cook, COOK_FIELDS) || cook.version !== COOK_VERSION) fail('Not a version 1 cooked house.');
+    if (!fields(cook, COOK_FIELDS) || cook.version !== COOK_VERSION) fail('Not a version 2 cooked house.');
     if (!hex(cook.key, 32) || !hex(cook.baked, 32) || !hex(cook.scene, 64) || !whole(cook.round)) fail('The cooked house has an invalid key.');
-    if (!Array.isArray(cook.files) || !cook.files.length) fail('The cooked house lists no files.');
+    if (!Array.isArray(cook.files) || !cook.files.length || cook.files.length > MAX_FILES) fail('The cooked house lists no files.');
     const ids = new Set();
+    let storedTotal = 0, unpackedTotal = 0;
     for (const file of cook.files) {
-        if (!fields(file, ['id', 'bytes']) || !hex(file.id, 64) || ids.has(file.id) || !whole(file.bytes, 1) || file.bytes > MAX_FILE_BYTES) {
+        if (!fields(file, ['id', 'bytes', 'gzip', 'unpacked']) || !hex(file.id, 64) || ids.has(file.id) || !whole(file.bytes, 1) || file.bytes > MAX_FILE_BYTES
+            || typeof file.gzip !== 'boolean' || !whole(file.unpacked, 1) || file.unpacked > MAX_FILE_BYTES
+            || (file.gzip ? file.bytes >= file.unpacked : file.bytes !== file.unpacked)) {
             fail('The cooked house lists an invalid file.');
         }
         ids.add(file.id);
+        storedTotal += file.bytes; unpackedTotal += file.unpacked;
+        if (storedTotal > MAX_TOTAL_BYTES || unpackedTotal > MAX_TOTAL_BYTES) fail('The cooked house is too large.');
     }
     if (!ids.has(cook.scene)) fail('The cooked house does not list its scene.');
     if (cookKey(cook) !== cook.key) fail('The cooked house does not match its key.');
@@ -133,16 +141,36 @@ export function createPacker({chunkBytes = CHUNK_BYTES, maxBytes = MAX_FILE_BYTE
             return accessor;
         },
         file: seal,
-        finish(scene, {baked, round}) {
+        async finish(scene, {baked, round}) {
+            if (typeof CompressionStream !== 'function') fail('This browser cannot gzip a cooked house.');
             flush();
+            const stored = new Map(), rows = [], remap = new Map();
+            const pictures = new Set(scene.textures.filter(t => t.source.mime).map(t => t.source.file));
+            async function save(data, compress) {
+                let bytes = data, gzip = false;
+                if (compress) {
+                    const zipped = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+                    if (zipped.length < data.length) {bytes = zipped; gzip = true;}
+                }
+                const id = sha256(bytes);
+                if (!stored.has(id)) {stored.set(id, bytes); rows.push({id, bytes:bytes.length, gzip, unpacked:data.length});}
+                return id;
+            }
+            for (const [id, data] of files) remap.set(id, await save(data, !pictures.has(id)));
+            function rewrite(value) {
+                if (!value || typeof value !== 'object') return;
+                if (value.file) value.file = remap.get(value.file) ?? value.file;
+                Object.values(value).forEach(rewrite);
+            }
+            for (const accessor of known.values()) rewrite(accessor);
+            rewrite(scene);
             const bytes = new TextEncoder().encode(JSON.stringify(scene));
-            const id = seal(bytes);
-            const list = [...files].map(([id, data]) => ({id, bytes: data.length}));
-            const cook = {version: COOK_VERSION, key: '', baked, round, scene: id, files: list};
+            const id = await save(bytes, true);
+            const cook = {version: COOK_VERSION, key: '', baked, round, scene: id, files: rows};
             cook.key = cookKey(cook);
             validateCook(cook);
             validateScene(JSON.parse(new TextDecoder().decode(bytes)), cook);
-            return {cook, files};
+            return {cook, files:stored};
         },
     };
 }
@@ -168,12 +196,13 @@ export function readArray(accessor, files) {
 //             Optional instanceGpuTypes has the same meaning for named instances.
 //             show has one entry for each view: null, or {index: accessor or null, material}.
 //             Cut floors and hidden pieces are therefore already left out.
+//             Optional bulb is a key in light.glow.bulbs: drawn only while that bulb is on.
 // bindings    {name: {uniform: value}} Frozen season, weather and haze values.
 // light       Finished daylight, reflections, glow, sky and lamps; written by light_writer.js.
 // report      {draws, triangles, left: [{name, reason, triangles}]} for each view, in order.
 export function validateScene(scene, cook) {
-    if (!fields(scene, SCENE_FIELDS) || scene.version !== COOK_VERSION) fail('Not a version 1 cooked scene.');
-    const sizes = new Map(cook.files.map(file => [file.id, file.bytes]));
+    if (!fields(scene, SCENE_FIELDS) || scene.version !== COOK_VERSION) fail('Not a version 2 cooked scene.');
+    const sizes = new Map(cook.files.map(file => [file.id, file.unpacked]));
     const accessor = (value, what) => {
         if (!fields(value, ACCESSOR_FIELDS) || !Object.hasOwn(ARRAYS, value.type) || !whole(value.offset) || value.offset % 4
             || !whole(value.length, 1) || !whole(value.itemSize, 1) || value.length % value.itemSize || typeof value.normalized !== 'boolean') {
@@ -219,6 +248,8 @@ export function validateScene(scene, cook) {
         if (!PASSES.includes(draw.pass) || !numbers(draw.matrix, 16) || !Number.isFinite(draw.renderOrder) || !whole(draw.layers)
             || !Array.isArray(draw.show) || draw.show.length !== scene.views.length) fail(`Draw ${i} is incomplete.`);
         at(scene.geometries, draw.geometry, `Draw ${i}`);
+        if (draw.bulb !== undefined && (typeof draw.bulb !== 'string' || !draw.bulb
+            || scene.light.glow && !scene.light.glow.bulbs?.some(bulb => bulb.key === draw.bulb))) fail(`Draw ${i} has an unknown bulb.`);
         if (draw.diffusers !== undefined) {
             const color = scene.geometries[draw.geometry].attributes.color;
             if (!Array.isArray(draw.diffusers) || color?.type !== 'Float32Array' || color.itemSize !== 3

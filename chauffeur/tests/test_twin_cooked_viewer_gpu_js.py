@@ -13,6 +13,7 @@ from test_twin_cooked_viewer_js import FIXTURE
 
 SCRIPT = r"""
 import * as THREE from '/static/vendor/three-r187/three.module.js';
+import {installLoadWorker} from '/static/twin/cooked/load_worker.js';
 import {mountCooked} from '/static/twin/cooked/viewer.js';
 import {configureHouseRenderer} from '/static/twin/renderer_settings.js';
 import {createLightSum} from '/static/twin/baked/sum.js';
@@ -23,9 +24,15 @@ const file=p=>'/'+p,baked=n=>import('/static/twin/baked/'+n+'.js');
 try {
  // A deterministic tile endpoint double: both live and cooked use the real sum.
  window.Worker=class {
-  postMessage(m){if(m.type!=='tiles')return;const pixels=new Uint8Array(Math.ceil(m.requests.length/32)*64*2048*4).fill(255);
+  constructor(url) {
+   if(String(url).includes('load_worker.js')) {
+    this.scope={postMessage:(data,transfer)=>{const moved=structuredClone(data,{transfer});queueMicrotask(()=>this.onmessage?.({data:moved}));}};
+    installLoadWorker(this.scope,{fetch:url=>request(new URL(url).pathname.slice(1))});
+   }
+  }
+  postMessage(m){if(this.scope){queueMicrotask(()=>this.scope.onmessage({data:m}));return;}if(m.type!=='tiles')return;const pixels=new Uint8Array(Math.ceil(m.requests.length/32)*64*2048*4).fill(255);
    queueMicrotask(()=>this.onmessage?.({data:{id:m.id,pixels,failed:[]}}));}
-  terminate(){}
+  terminate(){this.scope?.onmessage({data:{type:'cancel'}});}
  };
  const live=new THREE.WebGLRenderer({antialias:true});configureHouseRenderer(live);live.setSize(128,128);
  const store=createTileStore({key,layers:manifest.layers,base:location.origin+'/'});
