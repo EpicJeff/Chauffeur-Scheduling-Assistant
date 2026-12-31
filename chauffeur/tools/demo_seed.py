@@ -5240,3 +5240,11 @@ def seed_street_editor():
     if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
         raise RuntimeError('demo street editor seed refused non-demo twin store')
     return twin_street_houses.open_work('cape_cod_a', 'original')
+
+
+def neighbourhood_plans_demo():
+    """Invented plan rows for the lazy parent settings list."""
+    return [dict(id='cape_cod_a', name='Cape Cod A', style=['cape_cod'],
+                 frontage_ft=30, depth_ft=42, edited=True, working=False),
+            dict(id='cape_cod_b', name='Cape Cod B', style=['cape_cod'],
+                 frontage_ft=32, depth_ft=40, edited=False, working=True)]

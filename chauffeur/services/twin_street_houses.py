@@ -138,6 +138,8 @@ def list_plans():
                 finally:
                     workspace.reset(token)
             result.append({**{k: template[k] for k in ('id', 'frontage_ft', 'depth_ft')},
+                           'name': plan_name(ident),
+                           **({'thumbnail': pointer.get('thumbnail')} if pointer else {}),
                            'style': styles.get(ident, []), 'edited': bool(pointer),
                            'rev': pointer['rev'] if pointer else None, 'working': working})
     return result

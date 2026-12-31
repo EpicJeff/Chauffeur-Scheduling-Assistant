@@ -209,6 +209,28 @@ for(const outcome of ['save succeeds','save fails']){
  gets[1]({woods_mix:W('oak')});puts[1](server);for(let i=0;i<3;i++)await turn();assert.equal(gets.length,3,'second save keeps replay pending');
  gets[2]({...server,mix:[]});for(let i=0;i<3;i++)await turn();assert.equal(gets.length,4);gets[3]({mix:[]});await turn();d.stop();
 }
+{
+ window.chfBase='/ingress/test/';
+ const calls=[];const plans=[{id:'cape_cod_a',style:['cape'],frontage_ft:30,depth_ft:41.800000000000004,edited:true,working:true}];
+ const d=mountNeighbourhoodDrawer({}, {kitsLoader:async()=>({kits:new Map([['cape',{name:'Cape Cod',templates:['cape_cod_a']}]]),problems:[]}),api:async(path,init)=>{calls.push([path,init]);return {ok:true,status:200,json:async()=>plans};}});
+ assert.equal(calls.length,0);click(node('plans-open'));await turn();await turn();
+ assert.equal(calls[0][0],'api/house/street-houses');assert.match(node('plans-list').textContent,/Unsaved changes/);
+ assert.match(node('plans-list').textContent,/30 by 42 ft/);
+ assert.equal(node('plans-list').querySelector('a').href,'/ingress/test/house/street/cape_cod_a/house/editor');
+ window.promptConfirm=async()=>false;click(node('plans-list').querySelector('button'));await turn();assert.equal(calls.length,1);
+ window.promptConfirm=async()=>true;click(node('plans-list').querySelector('button'));await turn();await turn();assert.equal(calls[1][1].method,'DELETE');
+ d.stop();
+}
+{
+ const pending=[];let fail=false;
+ const d=mountNeighbourhoodDrawer({}, {kitsLoader:async()=>({kits:new Map([['cape',{name:'Cape Cod'}]]),problems:[]}),api:async()=>new Promise(resolve=>pending.push(data=>resolve({ok:!fail,status:fail?500:200,json:async()=>data})))});
+ click(node('plans-open'));assert.equal(pending.length,1);
+ fail=true;pending.shift()({});await turn();await turn();assert.equal(node('plans-retry').hidden,false);
+ fail=false;click(node('plans-retry'));pending.shift()([{id:'cape_cod_a',style:['cape'],frontage_ft:30,depth_ft:42}]);await turn();await turn();
+ assert.equal(node('plans-list').querySelector('button'),null,'plain plan has no reset');
+ click(node('plans-open'));click(node('plans-open'));const late=pending.shift();
+ d.stop();const before=node('plans-list').textContent;late([]);await turn();await turn();assert.equal(node('plans-list').textContent,before,'stop rejects late answer');
+}
 console.log('PASS neighbourhood drawer');
 """
 

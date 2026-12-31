@@ -60,8 +60,10 @@ export async function saveStreetHouse({street,plan,round,view}) {
     if (bytes.length>1024*1024) throw new Error('The light house exceeds 1 MB. Simplify the house and save again.');
     stage='picture';await progress('Taking a picture…');
     view.render();
-    const canvas=document.createElement('canvas');canvas.width=240;canvas.height=160;
-    canvas.getContext('2d').drawImage(view.renderer3.domElement,0,0,240,160);
+    const canvas=document.createElement('canvas');canvas.width=240;canvas.height=180;
+    // Cut the middle of the view to 4:3, or a phone's tall view comes out squashed.
+    const source=view.renderer3.domElement,scale=Math.min(source.width/4,source.height/3),w=scale*4,h=scale*3;
+    canvas.getContext('2d').drawImage(source,(source.width-w)/2,(source.height-h)/2,w,h,0,0,240,180);
     const thumbnail=canvas.toDataURL('image/png');
     if (!thumbnail.startsWith('data:image/png;base64,') || thumbnail.length>256*1024*4/3+26)
       throw new Error('Could not take a small enough picture.');

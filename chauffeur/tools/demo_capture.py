@@ -106,7 +106,7 @@ OPT_IN_SHOTS += ('library-plants', 'twin-plant-species')
 OPT_IN_SHOTS += ('twin-bed-mix', 'library-mixes', 'twin-bed-card', 'twin-plant-costs')
 OPT_IN_SHOTS += ('twin-sound',)
 OPT_IN_SHOTS += ('twin-neighbourhood-yards', 'twin-neighbourhood', 'twin-neighbourhood-mix', 'twin-neighbourhood-woods')
-OPT_IN_SHOTS += ('twin-neighbourhood-birds', 'twin-neighbourhood-house-card')
+OPT_IN_SHOTS += ('twin-neighbourhood-plans', 'twin-neighbourhood-birds', 'twin-neighbourhood-house-card')
 FIREPLACE_MODEL_SHOTS = ('twin-fireplace-model-turn0', 'twin-fireplace-model-turn90', 'twin-fireplace-model-mount')
 OPT_IN_SHOTS += FIREPLACE_MODEL_SHOTS
 ALPHA_STONE_STILLS = ('twin-alpha-stone', 'twin-alpha-stone-focus', 'twin-alpha-stone-close')
@@ -349,6 +349,7 @@ SURFACE_LABELS.update({name: 'Sound control on, yard water and fire pit playing'
                        for name in ('twin-sound', 'twin-sound-wall')})
 SURFACE_LABELS['twin-neighbourhood-yards'] = 'Invented street foundation shrubs and front trees on shared cards'
 SURFACE_LABELS['twin-neighbourhood'] = 'Invented neighbourhood with sloped ground, street, house shells and woods'
+SURFACE_LABELS['twin-neighbourhood-plans'] = 'House plans in parent neighbourhood settings'
 SURFACE_LABELS['twin-neighbourhood-house-card'] = 'Street house colour and material card on an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-birds'] = 'Real-size birds circling and perched over an invented neighbourhood'
 SURFACE_LABELS['twin-neighbourhood-woods'] = 'Neighbourhood woods editor, invented shares'
@@ -5116,6 +5117,21 @@ def _capture_pages(served, data, token, out, shots):
                 mix_page.locator('#twin-neighbourhood-mix-rows input').first.wait_for()
                 mix_page.locator('#twin-neighbourhood-settings').scroll_into_view_if_needed()
                 save(mix_page,'twin-neighbourhood-mix',True)
+        if 'twin-neighbourhood-plans' in shots:
+            from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo, neighbourhood_plans_demo
+            with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
+                    reduced_motion='reduce', service_workers='block') as plans_context:
+                plans_page = plans_context.new_page()
+                plans_page.route('**/api/house/twin/neighbourhood', lambda route: route.fulfill(json=neighbourhood_demo()))
+                plans_page.route('**/api/house/twin/neighbourhood/style', lambda route: route.fulfill(json=neighbourhood_mix_demo()))
+                plans_page.route('**/api/house/street-houses', lambda route: route.fulfill(json=neighbourhood_plans_demo()))
+                setup_page(plans_page, 'family')
+                goto_surface(plans_page, 'twin-neighbourhood-plans', 'house/twin?tier=low&test=1&neighbourhood=1')
+                plans_page.evaluate("() => window.chfOpenSettings('twin','twin-neighbourhood-settings')")
+                plans_page.locator('#twin-neighbourhood-plans-open').click()
+                plans_page.locator('#twin-neighbourhood-plans-list a').first.wait_for()
+                plans_page.locator('#twin-neighbourhood-plans-body').scroll_into_view_if_needed()
+                save(plans_page, 'twin-neighbourhood-plans', True)
         if 'twin-neighbourhood-woods' in shots:
             from tools.demo_seed import neighbourhood_demo, neighbourhood_mix_demo, neighbourhood_woods_demo
             pattern = '**/api/house/twin/neighbourhood'

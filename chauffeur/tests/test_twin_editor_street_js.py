@@ -48,7 +48,7 @@ try {
   const street=await openStreetHouse();
   assert.equal(calls.at(-1).url,'https://example.test'+prefix+'/api/house/street-houses/cape_cod_a/open');
   assert.deepEqual(calls.at(-1).body,{from:'work'});
-  assert.equal(street.back,'https://example.test'+prefix+'/house');
+  assert.equal(street.back,'https://example.test'+prefix+'/house/twin');
  }
  const street=await openStreetHouse();
  // The tools call the panel directly: its stand-in must offer all the real one does.
@@ -246,10 +246,12 @@ try {
  // the browser's standard encoder boundary, leaving the save code real.
  const create=document.createElement.bind(document);
  document.createElement=tag=>{const node=create(tag);if(tag==='canvas')node.toDataURL=type=>{
-  assert.equal(type,'image/png');assert.equal(node.width,240);assert.equal(node.height,160);
+  assert.equal(type,'image/png');assert.equal(node.width,240);assert.equal(node.height,180);
   return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ3sAAAAASUVORK5CYII=';
  };return node;};
  const canvas=document.createElement('canvas');let pictures=0;
+ canvas.width=390;canvas.height=844;const cuts=[],make=document.createElement;
+ document.createElement=tag=>{const node=make(tag);if(tag==='canvas'){const ctx=node.getContext('2d');node.getContext=()=>({...ctx,drawImage:(...a)=>cuts.push(a)});}return node;};
  const view={render(){pictures++;},renderer3:{domElement:canvas}};
  const pristine=JSON.stringify(plan);
  const nothing=await saveStreetHouse({street,plan,round,view});
@@ -260,6 +262,7 @@ try {
  copy=true;
  const result=await saveStreetHouse({street,plan,round,view});
  assert.ok(result.message.startsWith('Saved to the street'));assert.equal(putCount,1);
+ assert.ok(cuts.length);for(const [,x,y,w,h,...to] of cuts){assert.ok(Math.abs(w/h-4/3)<1e-9&&Math.abs(w-390)<1e-9&&x===0&&y>0,'a tall view is cut, not squashed');assert.deepEqual(to,[0,0,240,180]);}
  assert.deepEqual(putBody.template.optional,[]);assert.ok(Object.keys(putBody.template).every(k=>config.headers.includes(k)));
  assert.ok(putBody.thumbnail.startsWith('data:image/png;base64,'));assert.equal(pictures,1);
  assert.equal(decodeLight(Uint8Array.from(atob(putBody.light),c=>c.charCodeAt(0))).id,template.id);

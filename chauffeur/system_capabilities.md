@@ -1,6 +1,19 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1270 (2026-12-30).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1271 (2026-12-31).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1271 (2026-12-31, node and Python tests; manager look in Chrome on demo data; NOT device-verified): a street house can be edited in the house editor.**
+
+Design `docs/design/twin-neighbourhood.md` revision 10, plan tasks 39, 72, 73 and 74.
+
+- **Two ways in, parents only.** Neighbourhood settings have **House plans**: pick a style, see its plans with a picture and size, then **Edit in the editor**. Or tap a house on the street and choose **Edit this plan**; plain block houses have no plan and no button. Neither is on the wall panel. Nothing is requested until House plans is opened.
+- **The ordinary editor on a separate house.** `/house/street/<plan id>/house/editor` has its own stored house, rounds and undo (`services/twin_street_scope.py`, `services/twin_street_houses.py`, `<DATA_DIR>/street_houses/<id>/`). The household's draft, published house, bakes and saved houses are never read into it or written by it; every other house write is refused there with 409. Unsaved work is resumed when the plan is opened again.
+- **Save to the street** keeps one household copy per plan, and every lot that uses the plan gets it. The browser turns the edit back into a stretchable plan (`template_edit.js`) and makes the light version for far away and Low (`light_builder.js`, also used by the offline tool). Saves took 5 to 12 s on the dev PC. Colours still vary from lot to lot, except a finish changed in the editor. Garden, furniture and extra buildings are left out, and the save says so.
+- **Open views update by themselves,** near and far. Ground and woods stay; the street's shrubs and trees are planted again, and the old ones stay until the new are ready. A copy that does not validate is skipped and the built-in plan is used.
+- **Use the original** asks first, then removes the copy and any unsaved work on that plan. The shipped plan files are never changed.
+- **Limits.** An edit can lower how far a plan stretches, or fix its size, so it may fit fewer lots. A save is refused over 2 MB of plan or 1 MB of light file. A saved house adds no draws by itself; a finish no other house uses adds one.
+- **Also fixed.** The household's yard is no longer built twice when the street announces itself again during the build.
+- **Demo:** opt-in shot `twin-neighbourhood-plans`, invented data.
 
 **v2.499.1270 (2026-12-30, node and Python tests; manager look in Chrome on an invented street; NOT device-verified): the colours and materials of each house on the street.**
 

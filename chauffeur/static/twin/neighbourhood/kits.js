@@ -36,6 +36,7 @@ export function loadKits(fetchJson=fetchKitJson, {refreshCopies=false,from=null}
   }
   return shared.result;
 }
+export const planThumbnail = id => new URL(`./templates/thumbs/${id}.webp`,import.meta.url).href;
 export const kitThumbnail = id => new URL(`./kits/thumbs/${id}.webp`,import.meta.url).href;
 
 async function readKits(fetchJson) {

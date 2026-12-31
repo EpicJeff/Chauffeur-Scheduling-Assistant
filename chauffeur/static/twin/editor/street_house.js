@@ -15,7 +15,7 @@ export async function openStreetHouse() {
   const workspace = new URL(window.chfBase ?? '../', location.href);
   const household = new URL('../../../', workspace);
   const street = { id, name: document.body.dataset.streetHouseName,
-    back: new URL('house', household).href,
+    back: new URL('house/twin', household).href,
     url: new URL(`api/house/street-houses/${encodeURIComponent(id)}`, household).href, visibilityHouse: `street:${id}`,
     visibilityKey: `chauffeur.editor.street.${id}.visibility.house` };
   const json = async (url, init={}) => {

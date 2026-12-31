@@ -208,10 +208,22 @@ def test_http():
                             {'template': {**template, 'unknown': True}},
                             {'light': 'A' * (2 * 1024 * 1024)}):
                 assert c.client.put(url, headers=c.mum, json={**body, **changed}).status_code == 400
+            import io
+            from PIL import Image
+            image_bytes = io.BytesIO()
+            Image.new('RGB', (128, 96), 'white').save(image_bytes, format='PNG')
+            body['thumbnail'] = 'data:image/png;base64,' + base64.b64encode(image_bytes.getvalue()).decode()
+            assert 'thumbnail' not in next(r for r in street.list_plans() if r['id'] == ident)
             initial_revision = street.revision()
             saved = c.client.put(url, headers=c.mum, json=body)
             assert saved.status_code == 200, saved.text
             rev = saved.json()['rev']
+            listed = c.client.get('/api/house/street-houses', headers=c.mum).json()
+            row = next(r for r in listed if r['id'] == ident)
+            assert row['thumbnail'] == body['thumbnail'] and row['name'] == street.plan_name(ident)
+            for headers in (c.kid, c.panel, c.visitor):
+                assert c.client.get('/api/house/street-houses', headers=headers).status_code == 403
+            assert 'thumbnail' not in street.copies()['copies'][0]
             assert street.revision() != initial_revision
             assert twin_neighbourhood.revision() != neighbourhood_revision
             binary_url = '/api/house/twin/street-houses/' + ident + '/' + rev + '.bin'
