@@ -96,14 +96,17 @@ const fetchLight = async url => {
 };
 const shared = new Map();
 // Decoded files are shared by every view on the page; a failure is retried.
-export function loadLight(id, fetchBytes = fetchLight) {
+export const lightKey = (id,rev) => rev ? `${id}@${rev}` : id;
+export function loadLight(id, fetchBytes = fetchLight, rev) {
   if (!/^[a-z0-9_-]{1,48}$/.test(id)) return Promise.reject(Error('Invalid light house id.'));
-  const load = () => Promise.resolve(fetchBytes(new URL(`./light/${id}.bin`, import.meta.url))).then(bytes => {
+  if (rev !== undefined && (typeof rev !== 'string' || !/^[a-f0-9]{64}$/.test(rev))) return Promise.reject(Error('Invalid street house revision.'));
+  const key=lightKey(id,rev);
+  const load = () => Promise.resolve().then(()=>fetchBytes(new URL(rev ? `../../../api/house/twin/street-houses/${id}/${rev}.bin` : `./light/${id}.bin`, import.meta.url))).then(bytes => {
     const house = decodeLight(bytes);
     if (house.id !== id) throw Error(`Light house file ${id} holds ${house.id}.`);
     return house;
   });
   if (fetchBytes !== fetchLight) return load();
-  if (!shared.has(id)) shared.set(id, load().catch(error => { shared.delete(id); throw error; }));
-  return shared.get(id);
+  if (!shared.has(key)) shared.set(key, load().catch(error => { shared.delete(key); throw error; }));
+  return shared.get(key);
 }

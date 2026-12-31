@@ -285,7 +285,7 @@ export function* houseTypeSteps(records,{kits=new Map(),templates=new Map(),mix=
   }
   clusters.push(...templateClusters);
   const make=(group,own)=>{const row=median(group),type={id:(own?'own:':'type:')+row.record.id,
-    key:JSON.stringify([signature(row.record,row.spec),row.spec]),own,record:row.record,spec:row.spec};
+    key:JSON.stringify([signature(row.record,row.spec),row.spec,...(row.template?.rev?[row.template.rev]:[])]),own,record:row.record,spec:row.spec};
     if(row.template){
       Object.defineProperty(type,'template',{value:row.template});
       if(row.template.accent_finishes||row.template.street_slab)type.accentJitter=kits.get(row.spec.kit).palette.jitter;
@@ -692,7 +692,7 @@ export function typePlan(type, picks=null, main=null) {
     // Parts belong to the authored house, before stretch and optional pruning.
     // The viewer passes the light-file measurement; standalone callers use the
     // same authored dimensions and retain every optional piece to measure it.
-    if(!main&&type.spec.template)main=planMainFinishes(typePlan({...type,spec:{...type.spec,delta:[0,0],optional:type.template.optional.map(o=>o.id)}}));
+    if(!main&&type.spec.template)main=planMainFinishes(typePlan({...type,template:type.template,spec:{...type.spec,delta:[0,0],optional:type.template.optional.map(o=>o.id)}}));
     replacePlanMaterials(plan,picks,main);
   }
   plan.neighbourhoodType={id:type.id,own:!!type.own,...(type.spec.template?{}:{volume:true})};plan.buildings[0].id=type.id;return plan;

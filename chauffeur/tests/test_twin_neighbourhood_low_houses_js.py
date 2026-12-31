@@ -65,7 +65,7 @@ const {houseTypes}=await import(pathToFileURL(input.root+'/static/twin/neighbour
 const {loadKits}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/kits.js'));
 const {decodeLight}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/light.js'));
 const {houseGround,litWindows,slotColour}=await import(pathToFileURL(input.root+'/static/twin/neighbourhood/houses.js'));
-const library=await loadKits(url=>JSON.parse(readFileSync(url,'utf8')));
+const library=await loadKits(readKitJson);
 const run=options=>{const steps=lowHouseSteps(options);let next,n=0;do{next=steps.next();n++;}while(!next.done);assert.ok(n>1);return next.value;};
 const palette={wall:'#aabbcc',trim:'#eeeeee',roof:'#334455',door:'#553322'};
 const t={id:'t',spec:{template:'demo',delta:[0,0]},template:{elastic:{x:[[-10,10]],y:[[-10,10]]}},accentJitter:0};

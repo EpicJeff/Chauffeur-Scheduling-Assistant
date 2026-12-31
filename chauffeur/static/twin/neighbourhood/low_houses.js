@@ -3,6 +3,7 @@ import {fitScale} from './placement.js';
 import {stretchValue} from './templates.js';
 import {houseGround, litWindows, slotColour} from './houses.js';
 import {exactTint, pickedColour, pickedSlot, resolveHouseParts} from './houses.js';
+import {lightKey} from './light.js';
 
 const FT=.3048;
 // All numeric storage is counted before allocation. Each yield plans or copies
@@ -24,7 +25,7 @@ export function* lowHouseSteps({selected,records,height,centre=[0,0],lightFiles,
   const dispose=()=>{for(let i=0;i<meshCount;i++){meshes[i].removeFromParent();meshes[i].geometry.dispose();}solidMaterial?.dispose();};
   try {
     for(const [id,fit] of entries) {
-      const type=byType.get(fit.type),house=lightFiles.get(type.spec.template)?.house;
+      const type=byType.get(fit.type),house=lightFiles.get(lightKey(type.spec.template,type.template?.rev))?.house;
       if(!house){yield;continue;}
       const cost=house.meshes.reduce((n,m)=>n+m.index.length/3,0),shell=shellCosts.get(id)||0;
       if(frontier||triangles+cost>maxTriangles||otherTriangles+plainTriangles-replaced-shell+triangles+cost>80000){frontier=true;budgetLots++;yield;continue;}

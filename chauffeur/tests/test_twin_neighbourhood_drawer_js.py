@@ -100,12 +100,13 @@ for(const partial of [true,false]){
 const kitIds=JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/index.json')),'utf8')).kits;
 assert.deepEqual(kitIds.filter(id=>!JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length).sort(),['georgian_brick','minimal_traditional','pueblo','spanish_revival']);
 const kitCount=kitIds.length,templateCount=kitIds.reduce((n,id)=>n+(JSON.parse(readFileSync(new URL(file('static/twin/neighbourhood/kits/'+id+'.json')),'utf8')).templates?.length||0),0);
-const previousFetch=globalThis.fetch;let kitGets=0;
-globalThis.fetch=async url=>{kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
+const previousFetch=globalThis.fetch;let kitGets=0,copyGets=0;
+globalThis.fetch=async url=>{if(String(url).endsWith('/api/house/twin/street-houses')){copyGets++;return {ok:true,json:async()=>({copies:[]})};}kitGets++;return {ok:true,json:async()=>JSON.parse(readFileSync(url,'utf8'))};};
 try{
  const [a,b]=await Promise.all([loadKits(),loadKits()]);assert.equal(a,b);assert.equal(a.kits.size,kitCount);
  assert.equal([...a.templates.values()].reduce((n,ts)=>n+ts.length,0),templateCount);
  await loadKits();assert.equal(kitGets,kitCount+templateCount+1,'view and drawer share one index and catalogue load');
+ assert.equal(copyGets,1,'the saved houses are read once');
 }finally{globalThis.fetch=previousFetch;}
 const {woodsShares,woodsText}=await import(file('static/twin/neighbourhood/drawer.js'));
 assert.equal(Object.values(woodsShares({oak:1,ash:1,aspen:1,pine:1,brush:2})).reduce((a,b)=>a+b),100);
