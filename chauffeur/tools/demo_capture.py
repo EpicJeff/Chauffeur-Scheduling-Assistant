@@ -128,6 +128,7 @@ PIECE_HOST_SHOTS = ('twin-piece-hosts', 'twin-piece-hosts-porch')
 YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
 OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
 OPT_IN_SHOTS += ('twin-street-editor',)
+OPT_IN_SHOTS += ('twin-cooked-viewer',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -262,6 +263,7 @@ SURFACE_LABELS['twin-ortho-views'] = 'orthographic Camera menu'
 SURFACE_LABELS.update({name: 'Camera ' + name.rsplit('-', 1)[-1] for name in ORTHO_VIEW_STILLS[1:]})
 SURFACE_LABELS['twin-scene-search'] = 'Scene search matches and context'
 SURFACE_LABELS['twin-slow-frame-guard'] = 'Paused editor with measured lawn cost'
+SURFACE_LABELS['twin-cooked-viewer'] = 'Cooked room, saved views and picture lamps'
 SURFACE_LABELS['twin-panel-test'] = 'Panel measuring its own house view'
 SURFACE_LABELS['twin-view-modes'] = 'View menu Mode row'
 SURFACE_LABELS.update({name: 'Mode ' + name.removeprefix('twin-view-modes-').replace('-', ' ') for name in VIEW_MODE_STILLS[1:]})
@@ -522,6 +524,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'twin-street-editor') ready = path.endsWith('/house/street/cape_cod_a/house/editor')
     && view?.ready && window.__editor?.ready && view.plan?.buildings?.length === 1
     && seen('#street-save') && seen('#street-back') && seen('canvas');
+  if (shot === 'twin-cooked-viewer') ready = path.endsWith('/house/twin') && !!window.__cooked?.readyState && seen('#twin-cooked-controls');
   if (shot === 'twin-bake-runner') {
     ready = path.endsWith('/house/twin/bake-runner') && seen('#runner-status')
       && document.querySelector('#runner-status').textContent.startsWith('idle');
@@ -1612,7 +1615,7 @@ def capture(out, shots, timeout=82, clip=False):
         isolated = ('twin-pad-edge-focus', 'twin-sloped-pad', 'twin-house-pieces', 'twin-house-pieces-before', 'twin-grade-marks', 'twin-grade-marks-close', 'twin-yard-look', 'twin-lawn-blades', 'twin-grass-distance', 'twin-lamp-models', 'twin-water-drive', 'twin-garage-link', 'twin-flat-ceiling', 'twin-stairwell-ceiling', 'twin-dormer-interior', 'twin-stairs-stacked', 'twin-stairs-stacked-before', 'twin-stairs-railings', 'twin-stairs-railings-close', 'twin-stairs-railings-before', 'twin-stairs-landings', 'twin-stairs-landings-close', 'twin-stairs-landings-before', 'twin-porch-ends', 'twin-porch-screened', 'twin-porch-door', 'twin-porch-fireplace', 'path_widths', 'twin-porch-corners', 'study-test-eve', 'study-standards', 'twin-ortho-views', 'twin-view-modes', 'twin-gizmo', 'twin-line-corner', 'twin-shade-match', 'twin-light-on-model', 'twin-tv-glow', 'twin-editor-light-preview', 'twin-camera-live', 'twin-security-cameras', 'twin-speaker')
         isolated += REFERENCE_SLOPE_SHOTS + ('twin-publish-draft', 'twin-editor-pc-bake', 'twin-low-model-status')
         isolated += ('config-bake-runner', 'config-argyle-look', 'argyle-dressing-phone')
-        isolated += ('twin-render-quality', 'twin-panel-test')
+        isolated += ('twin-render-quality', 'twin-panel-test', 'twin-cooked-viewer')
         isolated += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
         isolated += ('twin-bake-runner', 'twin-street-editor')
         isolated += ('twin-bath-vanities', 'twin-bath-mirror', 'twin-bath-vanity-lights', 'twin-bath-model-mirror', 'twin-bath-wet', 'twin-bath-shower', 'twin-bath-shower-semi', 'twin-bath-tub', 'twin-window-types', 'twin-shutters', 'twin-yard-fireplace', 'twin-room-fireplace', 'twin-room-fireplace-lamp', 'twin-room-fireplace-lamp-close', 'twin-kitchen', 'twin-kitchen-hood', 'twin-kitchen-appliances', 'twin-kitchen-panels', 'twin-kitchen-stacked-tall', 'twin-kitchen-models', 'twin-kitchen-oven-models', 'twin-kitchen-oven-models-close', 'twin-kitchen-appliance-models', 'twin-kitchen-appliance-models-close', 'twin-kitchen-end-pantry', 'twin-kitchen-fixtures', 'twin-island', 'twin-kitchen-table', 'twin-island-card', 'twin-built-ins', 'twin-mudroom', 'twin-laundry-single')
@@ -5035,6 +5038,45 @@ def _capture_pages(served, data, token, out, shots):
             desktop.locator('.twin-panel-test').wait_for()
             desktop.wait_for_function("document.querySelector('.twin-panel-test').textContent.includes('of 12')")
             save(desktop, 'twin-panel-test', True)
+        if 'twin-cooked-viewer' in shots:
+            from tools.demo_seed import COOKED_VIEWER_FIXTURE
+            # Build the invented cook in a page with the real import map, then
+            # serve only those bytes to the normal Cooked start on the next load.
+            pattern = '**/api/house/cooked'
+            desktop.route(pattern, lambda route: route.fulfill(status=404, body=''))
+            desktop.goto(served.url('house/twin?tier=cooked&test=1'))
+            desktop.wait_for_function("document.getElementById('twin-status').textContent.includes('There is no cooked house')")
+            cooked = desktop.evaluate("""async fixtureCode => {
+                const THREE = await import('three');
+                const file = p => new URL(window.chfBase + p, location.href).href;
+                const baked = n => import(file('static/twin/baked/' + n + '.js'));
+                return await (new Function('THREE', 'file', 'baked', 'return (async()=>{' + fixtureCode + `
+                    const f=await fixture();return {cook:f.packed.cook,manifest,
+                        files:Object.fromEntries([...f.packed.files].map(([id,b])=>[id,[...b]]))};
+                })();`))(THREE,file,baked);
+            }""", COOKED_VIEWER_FIXTURE)
+            desktop.unroute(pattern)
+            desktop.route(pattern, lambda route: route.fulfill(json=cooked['cook']))
+            files_pattern = '**/api/house/cooked/*/files/*'
+            bake_pattern = '**/api/house/baked/' + cooked['manifest']['key']
+            desktop.route(files_pattern, lambda route: route.fulfill(body=bytes(cooked['files'][route.request.url.rsplit('/', 1)[-1]]), content_type='application/octet-stream'))
+            desktop.route(bake_pattern, lambda route: route.fulfill(json=cooked['manifest']))
+            desktop.add_init_script("""(() => {
+                const NativeWorker = window.Worker;
+                class FakeTileWorker {
+                    postMessage(m) {if(m.type!=='tiles')return;
+                        const pixels=new Uint8Array(Math.ceil(m.requests.length/32)*64*2048*4).fill(255);
+                        queueMicrotask(()=>this.onmessage?.({data:{id:m.id,pixels,failed:[]}}));}
+                    terminate(){}
+                }
+                window.Worker = function(url, options) {
+                    if (options?.name === 'baked-tiles' || String(url).includes('tile_worker')) return new FakeTileWorker();
+                    return new NativeWorker(url, options);
+                };
+            })();""")
+            goto_surface(desktop, 'twin-cooked-viewer', 'house/twin?tier=cooked&test=1')
+            save(desktop, 'twin-cooked-viewer', True)
+            desktop.unroute(pattern); desktop.unroute(files_pattern); desktop.unroute(bake_pattern)
         if 'twin-render-quality' in shots:
             goto_surface(desktop, 'twin-render-quality', 'house/twin?tier=baked&test=1')
             desktop.wait_for_function("document.getElementById('twin-status').textContent.includes('There is no baked lighting')")

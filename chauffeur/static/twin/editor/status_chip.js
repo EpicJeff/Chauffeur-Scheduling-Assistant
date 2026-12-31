@@ -14,6 +14,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   const publishGroup = document.createElement('span');
   publishGroup.className = 'editor-publish';
   const live = document.createElement('span'), note = document.createElement('span');
+  const cookNote = document.createElement('span'); cookNote.setAttribute('role', 'status');
   live.setAttribute('role', 'status'); note.setAttribute('role', 'status');
   const publish = document.createElement('button'), preview = document.createElement('a');
   const back = document.createElement('button'), cancel = document.createElement('button');
@@ -23,7 +24,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
   preview.textContent = 'Preview';
   preview.setAttribute('href', (globalThis.window?.chfBase ?? '../') + 'house/twin?draft=1');
   preview.setAttribute('target', '_blank'); preview.setAttribute('rel', 'noopener');
-  publishGroup.append(live, publish, preview, back, cancel, note); host.append(publishGroup);
+  publishGroup.append(live, publish, preview, back, cancel, cookNote, note); host.append(publishGroup);
   const looks = document.createElement('div'), counts = document.createElement('span');
   const announcement = document.createElement('span'), details = document.createElement('details');
   const fit = document.createElement('span');
@@ -78,8 +79,21 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
       : `Publishing on the PC: ${job.progress.phase === 'Saving' ? 'saving' : 'baking'} ${job.progress.done || 0} of ${job.progress.total || 0}`
       : pending ? `Publishing: baking ${bake.done || 0} of ${bake.total || 0}` : differs ? 'Draft not live' : 'Live';
     publish.hidden = preview.hidden = back.hidden = !differs || !!pending || !!job;
-    cancel.hidden = !pending && !job;
-    cancel.disabled = !!job?.cancel_requested;
+    const cooked = queue?.cooked?.(), cookJob = queue?.cookJob?.();
+    const outdated = cooked && !cooked.current;
+    if (!differs && outdated && !cookJob && !pending && !job) publish.hidden = false;
+    cookNote.textContent = cookJob ? cookJob.cancel_requested ? cancelStatus(cookJob)
+      : loadingBakeStatus((queue.cookLight?.() || cookJob).progress?.phase, (queue.cookLight?.() || cookJob).progress) || 'Queued on the PC'
+      : outdated ? cooked.cooked ? 'Cooked house is older' : 'No cooked house yet' : '';
+    if (outdated && !queue.connected()) cookNote.textContent = cooked.cooked
+      ? 'Cooked house is older. Start the bake PC to update it.'
+      : 'No cooked house yet. Start the bake PC to make one.';
+    if (cookJob?.waiting_for && queue.connected() && !queue.cookLight?.()) cookNote.textContent = queue.finishedLightReason?.() || cookNote.textContent;
+    const cookResult = queue?.result?.();
+    if (!cookJob && cookResult?.kind === 'cooked') cookNote.textContent = cookResult.text;
+    cookNote.hidden = !cookNote.textContent;
+    cancel.hidden = !pending && !job && !cookJob;
+    cancel.disabled = !pending && !!(job || cookJob)?.cancel_requested;
     publish.disabled = back.disabled = posting;
     note.hidden = !note.textContent;
   }
@@ -106,6 +120,9 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     if (posting || pending || remote() || disposed) return;
     const snapshot = getSnapshot(), bake = runtimeState(), round = snapshot.current_round;
     tell('');
+    if (snapshot.published?.matches && queue?.cooked?.() && !queue.cooked().current) {
+      await send(snapshot.published.round, snapshot.published.key); return;
+    }
     if (fresh(bake)) { await send(round, bake.key); return; }
     const report = beginBake(queue, round);
     function bakeFailed(message) {
@@ -161,7 +178,7 @@ export function createStatusChip(host, { getSnapshot, getRuntime, post, refresh,
     }
   }
   cancel.addEventListener('click', async () => {
-    const job = pending ? null : remote();
+    const job = pending ? null : remote() || queue?.cookJob?.();
     if (job) {
       try { await queue.cancel(job.id); } catch (error) { tell(queue.report ? 'Could not cancel publish' : error.message); }
     } else { drop('Publish cancelled'); getRuntime?.()?.cancel?.(); }

@@ -1514,6 +1514,15 @@ export function createBakedFrame({renderer, scene, plan, manifest, sum, points, 
             return changed;
         },
         beforeRender, restore, removeModels,
+        // Read-only references: a cook must reject a publication replaced across an await.
+        cookSource() {
+            if (!state) return null;
+            const {color, depth, plantNodes, nodes, records, low, missing} = state;
+            const identity = state, plantRevision = plants.revision;
+            return {color, depth, plantNodes, nodes, records, low, missing, identity,
+                beforeRender, current: () => state === identity && presented && !disposed && plants.revision === plantRevision
+                    && state.color === color && state.depth === depth && state.nodes === nodes && state.records === records};
+        },
         hasState() { return Boolean(state); },
         changedModelNodes() { return (state?.changedNodes ?? []).filter(node => {
             for (let owner = node; owner; owner = owner.parent) if (owner === scene) return true;

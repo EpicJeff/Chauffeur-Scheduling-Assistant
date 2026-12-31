@@ -580,7 +580,8 @@ radiance*=weatherHorizonDamp;
 `;
 }
 
-function patchLit(mode,instanceExposure=false) {
+export {installChunks as ensureWeatherSurfaceChunks};
+export function patchLit(mode,instanceExposure=false) {
   return shader=>{
     // Never declare twice, whatever wraps this material (owner console 2026-11-19).
     if(shader.vertexShader.includes('attribute float weatherOpen;'))return;

@@ -222,6 +222,7 @@ vec3 stageToneMapping( vec3 colour ) {
 #endif`;
 }
 
+export {installChunks as ensureStageHazeChunks};
 export function stageFade(point, centre, radius) {
   const r = Math.max(radius, .0001), t = Math.max(0, Math.min(1, (Math.hypot(point[0]-centre[0], point[1]-centre[1])-r)/(r*.35)));
   return t*t*(3-2*t);

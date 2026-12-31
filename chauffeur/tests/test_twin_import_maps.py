@@ -72,7 +72,7 @@ def check_page(template, entries):
 
 
 def test_house_twin_page():
-    return check_page('house_twin.html', ['twin/twin_view.js'])
+    return check_page('house_twin.html', ['twin/viewer_start.js', 'twin/twin_view.js', 'twin/cooked/viewer.js'])
 
 
 def test_house_editor_page():

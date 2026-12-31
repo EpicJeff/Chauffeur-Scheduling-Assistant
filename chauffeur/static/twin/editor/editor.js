@@ -92,7 +92,10 @@ export async function boot() {
     view: () => hooks.ready && !previewing && !resuming && !active(currentBuild) && !session.signedOut ? view : null,
     busy: () => gestureActive() || checkPointers.size || queue.pending() || answersPending || optimistic ||
       !view?.ready || view.houseSettling || view.yardSettling || view.hasPendingPreview?.({release:true}),
-    baking: () => view?.bake?.state?.().baking || bakeQueue.active?.()?.state === 'running',
+    baking: () => {
+      const job = bakeQueue.active?.();
+      return view?.bake?.state?.().baking || job?.state === 'running' && job.kind !== 'cooked' && !job.for_cook;
+    },
     onChange: state => statusChip.updateLooks?.(state),
   });
   let publishedRound;

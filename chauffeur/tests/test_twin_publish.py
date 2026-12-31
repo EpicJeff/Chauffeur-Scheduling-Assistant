@@ -656,5 +656,18 @@ def main():
     return bool(failed)
 
 
+def test_cook_request_failure_does_not_break_publish():
+    from services import twin_bake_queue, twin_publish
+    with Ctx() as c:
+        seed()
+        round_id = ts.current_id()
+        legacy_manifest(KEY, round_id)
+        with patch.object(twin_bake_queue, 'request_cook', side_effect=RuntimeError('test cook failure')):
+            response = c.client.post('/api/house/twin/publish', headers=c.mum,
+                                     json={'round': round_id, 'key': KEY})
+        assert response.status_code == 200, response.text
+        assert response.json()['published'] == round_id
+
+
 if __name__ == '__main__':
     sys.exit(main())

@@ -59,11 +59,15 @@
     html, body { margin:0; height:100%; background:#111318; color:#f4f5f7; font:13px/1.4 system-ui; }
     #runner-scene { position:fixed; width:640px; height:480px; visibility:hidden; }
     #runner-status { display:block; padding:8px 12px; }
+    /* Labels and cards the lamp layer adds to the page are never shown here. */
+    body > :not(#runner-status):not(#runner-scene) { display:none !important; }
   </style>
 </head>
 <body>
   <output id="runner-status" role="status">Starting runner...</output>
   <div id="runner-scene" aria-hidden="true"></div>
+  <!-- A cook mounts the viewer's lamp layer, which puts its buttons here. -->
+  <div id="twin-controls" hidden></div>
   <script type="module">
     import { bootRunner, probeThenReload } from '{{ ("../../../" if request.url.path.endswith("/") else "../../") }}{{ "static/twin/bake_runner.js" | ver }}';
     const pageFetch = globalThis.fetch.bind(globalThis);

@@ -598,6 +598,19 @@ check('viewer warms cleaner path before history or visibility',async()=>{
   const path=t.view.cleaners.warmObjects()[0];assert.equal(path.visible,false,'warm restores hidden path');
  }finally{globalThis.fetch=oldFetch;t.cleanup();}
 });
+check('frozen cook mounts the real lamp modes without HA polling or streams',async()=>{
+ const t=await rig({devices:[devices[0]]});const saved=t.live.layout();t.live.stop();
+ const oldEventSource=globalThis.EventSource,oldTimeout=globalThis.setTimeout;let streams=0,polls=0,reads=[];
+ globalThis.EventSource=class{constructor(){streams++;}};
+ globalThis.setTimeout=(fn,ms,...args)=>{if(ms===10000)polls++;return oldTimeout(fn,ms,...args);};
+ try{
+  t.live=await liveModule.mountLive(t.view,{layout:{...saved,available:false},liveUpdates:false,
+   api:async path=>{reads.push(path);assert.equal(path,'api/house/twin/light-looks');return {ok:true,json:async()=>({})};}});
+  assert(t.live && !t.live.offlineEffects);t.live.setMode('lights');
+  assert.equal(t.live.mode,'lights');assert(t.live.lights().length>0);assert(t.live.markers().some(l=>l.name===devices[0].name));
+  assert.equal(streams,0);assert.equal(polls,0);assert.deepEqual(reads,['api/house/twin/light-looks']);
+ }finally{t.cleanup();globalThis.EventSource=oldEventSource;globalThis.setTimeout=oldTimeout;}
+});
 let failed=0;for(const[n,f]of checks)try{await f();console.log('  ok '+n);}catch(e){failed++;console.log('  FAIL '+n+' '+e.stack);}
 assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);console.log(`${checks.length-failed}/${checks.length} mode checks passed`);process.exit(failed?1:0);
 """

@@ -6572,5 +6572,37 @@ print('robot mower isolated fake seed passed')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class CookedViewerDemoTests(unittest.TestCase):
+    def test_cooked_viewer_demo_worker_stub_preserves_cooked_files_worker(self):
+        sys.path[:0] = [str(ROOT), str(ROOT / 'tests')]
+        from twin_editor_dom import PRELUDE, run_node
+        tree = ast.parse(SCRIPT.read_text(encoding='utf-8'))
+        block = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
+                     and ast.unparse(n.test) == "'twin-cooked-viewer' in shots")
+        init_call = next(c for c in ast.walk(block) if isinstance(c, ast.Call)
+                         and isinstance(c.func, ast.Attribute) and c.func.attr == 'add_init_script')
+        init_script = ast.literal_eval(init_call.args[0])
+        code, output = run_node(PRELUDE + r'''
+const nativeCalls=[];
+class NativeWorker {
+ constructor(url, options){this.url=url;this.options=options;nativeCalls.push([url,options]);}
+ postMessage(m){this.last=m;}
+ terminate(){}
+}
+window.Worker=NativeWorker;
+eval(input.script);
+const cooked=new window.Worker('/static/twin/cooked/load_worker.js',{type:'module',name:'cooked-files'});
+assert.equal(cooked instanceof NativeWorker,true,'cooked-files must delegate to NativeWorker');
+assert.equal(nativeCalls.length,1);
+const tiles=new window.Worker('/static/twin/baked/tile_worker.js',{type:'module',name:'baked-tiles'});
+assert.equal(tiles instanceof NativeWorker,false,'baked-tiles must be intercepted');
+let reply;tiles.onmessage=e=>{reply=e.data;};
+tiles.postMessage({type:'tiles',id:7,requests:[{}]});
+await Promise.resolve();
+assert.equal(reply.id,7);assert.equal(reply.pixels[0],255);assert.deepEqual(reply.failed,[]);
+''', dict(root=ROOT.as_posix(), script=init_script))
+        self.assertEqual(code, 0, output)
+
+
 if __name__ == '__main__':
     unittest.main()
