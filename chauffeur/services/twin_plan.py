@@ -281,6 +281,13 @@ def _walls(building, levels, notes):
         if reason:
             notes.append(f'Dropped wall {name}: {reason}.')
         else:
+            if 'outside_faces' in wall:
+                # Only a saved street house names the faces seen from outside.
+                faces = wall['outside_faces']
+                if (wall['exterior'] is not True or not isinstance(faces, list)
+                        or faces not in (['left'], ['right'], ['left', 'right'], ['right', 'left'])):
+                    del wall['outside_faces']
+                    notes.append(f'Wall {name}: dropped invalid outside faces.')
             walls[wall['id']] = wall
     building['walls'] = list(walls.values())
     return walls

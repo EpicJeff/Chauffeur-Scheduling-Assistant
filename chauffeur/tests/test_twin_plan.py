@@ -98,6 +98,27 @@ def scenario_defaults_and_degenerate_walls():
     check(any('dot' in n for n in notes) and any('ghost' in n for n in notes), notes)
 
 
+def scenario_outside_faces_are_one_or_two_sides_of_an_outside_wall():
+    raw = _fixture()
+    walls = raw['buildings'][0]['walls']
+    outside = next(w for w in walls if w.get('exterior'))
+    inside = next(w for w in walls if not w.get('exterior'))
+    for faces in (['left'], ['right'], ['left', 'right'], ['right', 'left']):
+        outside['outside_faces'] = faces
+        plan, notes = tp.normalize(raw)
+        kept = next(w for w in plan['buildings'][0]['walls'] if w['id'] == outside['id'])
+        check(kept['outside_faces'] == faces and not notes, f'{faces} is kept')
+    for faces in ('right', [], ['bogus'], ['left', 'left'], ['left', 'right', 'left'], None, [['left']]):
+        outside['outside_faces'] = faces
+        plan, notes = tp.normalize(raw)
+        kept = next(w for w in plan['buildings'][0]['walls'] if w['id'] == outside['id'])
+        check('outside_faces' not in kept and any('outside faces' in n for n in notes), f'{faces} is dropped')
+    del outside['outside_faces']
+    inside['outside_faces'] = ['left']
+    plan, notes = tp.normalize(raw)
+    check(any('outside faces' in n for n in notes), 'an inside wall has none')
+
+
 def scenario_rooms_need_three_points():
     raw = _fixture()
     raw['buildings'][0]['rooms'].append({'name': 'Line', 'level': 'L1', 'polygon': [[0, 0], [1, 1]]})
@@ -401,6 +422,7 @@ if __name__ == '__main__':
                scenario_normalize_does_not_mutate_its_input,
                scenario_bad_openings_are_dropped_with_notes,
                scenario_defaults_and_degenerate_walls,
+               scenario_outside_faces_are_one_or_two_sides_of_an_outside_wall,
                scenario_rooms_need_three_points,
                scenario_roof_pitch_is_bounded,
                scenario_caps_stop_runaway_lists,

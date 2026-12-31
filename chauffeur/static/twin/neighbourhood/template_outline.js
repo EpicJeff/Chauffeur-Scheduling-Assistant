@@ -157,20 +157,46 @@ export function outlineFromWalls(old,was,now,level){
   const outside=p=>!inside(old,p)&&off(p)>LOOSE;
   // A shipped outline can pass over a wall that stands further out.
   const hangs=w=>[w.from,w.to].some(outside);
+  const same=(v,w)=>along(v.from,v.to,w.from,w.to)&&[v.from,v.to].some(q=>away(q,w.from,w.to)<=SAME);
+  const moved=w=>now.some(v=>v.id===w.id&&!same(v,w));
+  // The tail of a wall past one that moved in from its corner, whether the wall
+  // was cut short there or went altogether.
+  const pulled=(p,w)=>{
+    const v=now.find(v=>v.id===w.id);
+    return was.some(u=>u!==w&&u.level===w.level&&moved(u)&&[w.from,w.to].some(end=>{
+      if(away(end,u.from,u.to)>LOOSE)return false;
+      if(v)return dot(sub(p,nearest(p,v.from,v.to)),sub(end,p))>0;
+      const {from,to}=now.find(x=>x.id===u.id);
+      return [from,to].some(q=>away(q,w.from,w.to)<=LOOSE&&distance(p,end)<distance(nearest(q,w.from,w.to),end));
+    }));
+  };
+  // Another floor that still reaches this place, from its own walls.
+  const rings=new Map();
+  const reaches=(p,levels)=>[...new Set(now.map(w=>w.level))].filter(l=>!levels.has(l)).some(l=>{
+    if(!rings.has(l)){
+      const lines=now.filter(w=>w.level===l).map(w=>[w.from,w.to,LENIENT]);let ring=null;
+      for(const reach of REACH)if(ring=trace(lines,reach))break;
+      rings.set(l,ring);
+    }
+    const ring=rings.get(l);
+    return ring&&(inside(ring,p)||edges(ring).some(([a,b])=>away(p,a,b)<=LOOSE));
+  });
   for(const edge of edges(old))for(const part of parts(edge,ends([...was,...now]),LOOSE)){
     const p=middle(...part),behind=was.filter(w=>near(p,part,w));
     if(!behind.length||behind.some(w=>stands(nearest(p,w.from,w.to),w,now)))kept.push([...part,HELD]);
     // Where a wall was only taken away or cut short, the house can still end
-    // where it did. Where it was moved, it cannot.
-    else if(behind.every(w=>!now.some(v=>v.id===w.id&&!(along(v.from,v.to,w.from,w.to)&&[v.from,v.to].some(q=>away(q,w.from,w.to)<=SAME)))))gone.push([...part,HELD]);
-    else left.push([...part,HELD]);
+    // where it did. Where it was moved, or gave way to one that moved, it ends
+    // there only while another floor still stands over the place.
+    else if(!behind.some(w=>moved(w)||pulled(p,w)))gone.push([...part,HELD]);
+    else if(reaches(p,new Set(behind.map(w=>w.level))))left.push([...part,HELD]);
   }
   const drawn=kept.slice();
+  const fresh=w=>!was.some(v=>v.level===w.level&&family(v.id)===family(w.id));
   for(const w of now){
     const line=[w.from,w.to],mine=was.find(v=>v.id===w.id);
     // A wall that hung over the outline still may, until it moves further out.
     const further=()=>outside(middle(...line))&&off(middle(...line))>off(middle(mine.from,mine.to))+SAME;
-    const foreign=level!==undefined&&w.level!==level,kind=foreign?LENIENT:!was.some(v=>v.level===w.level&&family(v.id)===family(w.id))?NEW:
+    const foreign=level!==undefined&&w.level!==level,kind=foreign?LENIENT:fresh(w)?NEW:
       mine&&hangs(mine)&&!further()?LENIENT:HELD;
     const marks=[...ends(was),...old,...edges(old).flatMap(e=>meetings(line,e))];
     for(const part of parts(line,marks,SAME)){
@@ -182,11 +208,22 @@ export function outlineFromWalls(old,was,now,level){
       (!still||within?kept:beyond).push([...part,!still?kind:within&&!foreign?HELD:LENIENT]);
     }
   }
+  // Two or more new walls joined outside the house are a room somebody has not
+  // finished. One straight wall alone may stand there.
+  const free=(w,walls)=>[w.from,w.to].some(p=>!walls.some(v=>v!==w&&v.level===w.level&&away(p,v.from,v.to)<=LOOSE));
+  const unfinished=ring=>{
+    const out=now.filter(w=>{
+      const p=middle(w.from,w.to),v=was.find(v=>v.id===w.id);
+      return !inside(ring,p)&&edges(ring).every(([a,b])=>away(p,a,b)>LOOSE)&&(level===undefined||w.level===level)&&(!v||free(v,was));
+    });
+    return out.some(w=>fresh(w)&&out.some(v=>v!==w&&v.level===w.level&&!along(w.from,w.to,v.from,v.to)
+      &&([w.from,w.to].some(p=>away(p,v.from,v.to)<=LOOSE)||[v.from,v.to].some(p=>away(p,w.from,w.to)<=LOOSE))));
+  };
   // Where another floor still stands over the line a wall moved in from, the
   // house ends there as before; only then the walls from beyond it count too.
   for(const more of [[],left,beyond])for(const reach of REACH)for(const lines of gone.length?[[],gone]:[[]]){
     const ring=trace([...kept,...more,...lines],reach);
-    if(ring)return tidy(ring,old);
+    if(ring)return unfinished(ring)?null:tidy(ring,old);
   }
   // A floor can close against a wall of the floor beside it. When only that one
   // moved, this floor is still as large as its own walls.

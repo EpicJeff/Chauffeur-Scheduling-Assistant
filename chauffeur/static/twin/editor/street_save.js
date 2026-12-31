@@ -19,7 +19,7 @@ const reset = 'This street house was reset. Open it again.';
 // A lot takes the house that fits it, so a changed size changes where it stands.
 const feet = value => Math.round(value);
 const resized = (was,now) => ['frontage_ft','depth_ft'].some(key => Math.abs(now[key]-was[key]) > 1)
-  ? [`This house is now ${feet(now.frontage_ft)} by ${feet(now.depth_ft)} ft, so smaller lots may show a different house.`] : [];
+  ? [`This house is now ${feet(now.frontage_ft)} by ${feet(now.depth_ft)} ft, so ${['frontage_ft','depth_ft'].some(key => now[key]-was[key] > 1) ? 'smaller lots may show a different house' : 'other lots may show it'}.`] : [];
 const pause = () => new Promise(resolve => setTimeout(resolve,0));
 function base64(bytes) {
   const chunks=[];
@@ -89,7 +89,9 @@ export async function saveStreetHouse({street,plan,round,generation,view}) {
     checkRound();
     const saved=await street.saveCopy(body,signal);
     check();
-    const words=[...notes,...resized(street.template,template)];
+    // The size on the street before this save; the workspace can be older.
+    const words=[...notes,...resized(street.saved || street.template,template)];
+    street.saved={frontage_ft:template.frontage_ft,depth_ft:template.depth_ft};
     return {saved:true,rev:saved.rev,notes,message:'Saved to the street'+(words.length?'. '+words.join(' '):'')};
   } catch (error) {
     if (signal?.aborted || error.name==='AbortError') throw Object.assign(new Error('Saving was cancelled. Your edits are still here.'),{name:'AbortError'});

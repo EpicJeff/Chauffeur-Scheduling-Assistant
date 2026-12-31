@@ -227,6 +227,11 @@ export function templateProblems(t) {
       || lines.some(v => v <= lo + 1 || v >= hi - 1) || new Set(lines).size !== lines.length) bad('stretch.' + axis);
   }
   const building = plan.buildings[0];
+  for (const wall of Array.isArray(building.walls) ? building.walls : []) {
+    const faces = wall?.outside_faces;
+    if (faces !== undefined && (wall.exterior !== true || !Array.isArray(faces) || faces.length < 1 || faces.length > 2
+      || new Set(faces).size !== faces.length || faces.some(f => !['left','right'].includes(f)))) bad('outside_faces: '+wall.id);
+  }
   for (const opening of Array.isArray(building.openings) ? building.openings : []) {
     if (opening && Object.hasOwn(opening,'door_style') && !DOOR_STYLES.includes(opening.door_style))
       bad('door_style: '+opening.id);

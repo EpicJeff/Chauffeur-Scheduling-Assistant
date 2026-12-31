@@ -331,6 +331,15 @@ def list_plans():
     return result
 
 
+def _saved_size(ident):
+    """The size of the house on the street now, or None while it has no copy."""
+    try:
+        saved = _copy(ident)
+    except DAMAGED:
+        return None
+    return {key: saved['template'].get(key) for key in ('frontage_ft', 'depth_ft')} if saved else None
+
+
 def open_work(ident, source='work'):
     folder = root(ident) / 'work'
     aside = root(ident) / 'work-damaged'
@@ -353,7 +362,8 @@ def open_work(ident, source='work'):
                         store.atomic_json(folder / 'baseline.json', opened)
                     _sweep(ident)
                     return {'id': ident, 'round': current_round, 'generation': gen,
-                            'opened': opened, 'template': template, 'from': 'work'}
+                            'opened': opened, 'template': template, 'from': 'work',
+                            'saved': _saved_size(ident)}
                 except DAMAGED:
                     log.warning('Damaged street house workspace %s; rebuilding', ident)
             # Nobody asked to drop these edits, so a damaged workspace is set aside.
@@ -366,6 +376,13 @@ def open_work(ident, source='work'):
                     log.warning('Damaged street house copy %s; falling back to original', ident)
             template = saved['template'] if saved else _json(builtins()[ident])
             plan, _ = twin_plan.normalize(template['plan'])
+            # Both faces of a wall are seen only while the room beside it has no
+            # roof. The editor cannot keep that right while a person works, and
+            # the next save works it out again.
+            for building in plan['buildings']:
+                for wall in building['walls']:
+                    if len(wall.get('outside_faces', ())) == 2:
+                        del wall['outside_faces']
             model, _ = twin_model_bridge.assemble(plan)
             if not saved:
                 model['buildings'][0]['name'] = plan_name(ident)
@@ -440,7 +457,8 @@ def open_work(ident, source='work'):
                 shutil.rmtree(aside, ignore_errors=True)
             _sweep(ident)
             return {'id': ident, 'round': row['current'], 'generation': row['generation'],
-                    'opened': opened, 'template': template, 'from': 'copy' if saved else 'original'}
+                    'opened': opened, 'template': template, 'from': 'copy' if saved else 'original',
+                    'saved': _saved_size(ident)}
         finally:
             workspace.reset(token)
 

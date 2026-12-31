@@ -1,4 +1,5 @@
 """Every outside wall of every street house, moved two feet in and two feet out.
+On every house a wall also moves in while the one across from it is taken away.
 
 Run from chauffeur/: python tests/test_twin_neighbourhood_template_sweep_js.py
 Each move goes through the real editor. The saved outline must hold every
@@ -6,7 +7,9 @@ outside wall and no more than the house, or the save must refuse in words. Six
 parts run side by side. --part K runs one of them.
 """
 import collections
+import itertools
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -72,8 +75,45 @@ for(const {base,opened,moves}of input.rows)for(const {wall,by,edited}of moves){
   console.log('SAVED '+where);
  }catch(e){failed++;console.log('FAIL '+where+': '+e.message.slice(0,500));}
 }
+// A wall that moved in never springs back when the wall across from it goes.
+for(const {base,opened,pairs}of input.rows)for(const {wall,gone,edited}of pairs){
+ const where=`${base.id} ${wall} in, ${gone} gone`;let made;
+ try{made=templateFromEdit(base,opened,edited).template;}catch(e){
+  if(/^(The outside walls of this house do not close|This outline has too many steps|This house cannot be used on the street yet)/.test(e.message))console.log('PAIR refused '+where+': '+e.message);
+  else{failed++;console.log('FAIL '+where+': '+e.stack.slice(0,400));}continue;}
+ try{
+  assert.deepEqual(templateProblems(made),[]);
+  const was=opened.buildings[0].walls.find(w=>w.id===wall),now=edited.buildings[0].walls.find(w=>w.id===wall),v=made.plan.buildings[0].walls.find(w=>w.id===wall);
+  const shift=v.from.map((n,k)=>n-now.from[k]),foot=templateFootprint(made).map(p=>p.map((n,k)=>n-shift[k])),old=templateFootprint(base);
+  // Beside its old middle there is ground now, unless another floor stands there.
+  const others=opened.buildings[0].levels.filter(l=>l.id!==was.level),middle=w=>w.from.map((n,k)=>(n+w.to[k])/2),back=middle(was),n=[was.to[1]-was.from[1],was.from[0]-was.to[0]],size=Math.hypot(...n);
+  const step=middle(now).map((v,k)=>v-back[k]),way=Math.sign(step[0]*n[0]+step[1]*n[1]),spot=back.map((v,k)=>v+way*n[k]/size*.7);
+  if(off(back,old)<.36&&!others.some(l=>inside(l.outline,back)||off(back,l.outline)<.4))assert.ok(!inside(foot,spot),'the house still ends where the wall was');
+  console.log('PAIR saved '+where+' '+base.frontage_ft+' by '+base.depth_ft+', now '+made.frontage_ft.toFixed(1)+' by '+made.depth_ft.toFixed(1));
+ }catch(e){failed++;console.log('FAIL '+where+': '+e.message.slice(0,500));}
+}
 process.exitCode=failed?1:0;
 """
+
+
+def pairs(editor, b):
+    """Two walls that face each other: the first moves in two feet, the second goes."""
+    walls = E.outside_walls(b, E.ground(b)['id'])
+    for wall in walls:
+        axis = 0 if abs(wall['from'][0] - wall['to'][0]) < .01 else 1
+        if abs(wall['from'][axis] - wall['to'][axis]) > .01:
+            continue
+        line = wall['from'][axis]
+        across = [w for w in walls if abs(w['from'][axis] - w['to'][axis]) < .01 and abs(w['from'][axis] - line) > 10]
+        for gone in across[:1]:
+            way = 1 if gone['from'][axis] > line else -1
+            for by in (2, -2):
+                plan = editor.first(lambda b, m: iter([dict(op='move_wall', wall=wall['id'], by=by)]))
+                moved = plan and next((w for w in plan['buildings'][0]['walls'] if w['id'] == wall['id']), None)
+                if moved and (moved['from'][axis] - line) * way > 1:
+                    plan = editor.first(lambda b, m: iter([dict(op='delete', id=gone['id'])]), keep=True)
+                    if plan:
+                        yield dict(wall=wall['id'], gone=gone['id'], edited=plan)
 
 
 def part(index):
@@ -95,7 +135,7 @@ def part(index):
                         else:
                             moves.append(dict(wall=wall['id'], by=by, edited=plan))
                 assert moves, ident
-                rows.append(dict(base=E.built(ident), opened=opened, moves=moves))
+                rows.append(dict(base=E.built(ident), opened=opened, moves=moves, pairs=list(itertools.islice(pairs(editor, body), 2))))
                 editor.close()
     code, text = run_node(DRIVER, dict(root=ROOT.as_posix(), rows=rows), timeout=300)
     print(text)
@@ -109,12 +149,15 @@ def main():
     lines = [line for text in [job.communicate()[0] for job in jobs] for line in text.splitlines() if line.strip()]
     kinds = collections.Counter(line.split(' ')[0] for line in lines)
     for line in lines:
-        if not line.startswith(('SAVED ', 'NOT ALLOWED ')):
+        if not line.startswith(('SAVED ', 'NOT ALLOWED ', 'PAIR saved ')):
             print(line)
     plans = {line.split(' ')[1] for line in lines if line.startswith('SAVED ')}
     print(f'{kinds["SAVED"]} moves saved on {len(plans)} plans, {kinds["REFUSED"]} refused, {kinds["NOT"]} not allowed by the editor')
     assert all(job.returncode == 0 for job in jobs), 'a moved wall saved the wrong outline'
     assert len(plans) == 42, len(plans)
+    both = {line.split(' ')[2] for line in lines if line.startswith('PAIR ')}
+    print(f'{kinds["PAIR"]} houses with one wall moved in and the one across taken away, on {len(both)} plans')
+    print([line for line in lines if line.startswith('PAIR saved craftsman_d')], sorted(plans - both))
     refused = dict(json.loads(line[8:]) for line in lines if line.startswith('REFUSED '))
     assert refused == REFUSED, 'the refusals changed'
     print('ok every moved outside wall gives the right outline, or a refusal in words')

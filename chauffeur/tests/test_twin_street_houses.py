@@ -199,7 +199,7 @@ def test_http():
             assert opened['template'] == builtin
             assert opened['opened']['buildings'][0]['name'] == street.plan_name(ident)
             assert json.loads((street.root(ident) / 'work/base.json').read_text(encoding='utf-8')) == builtin
-            assert street.open_work(ident)['template'] == builtin
+            assert street.open_work(ident)['template'] == builtin and opened['saved'] is None
             # Old workspaces did not record a base; resuming one uses the built-in.
             (street.root(ident) / 'work/base.json').unlink()
             assert street.open_work(ident)['template'] == builtin
@@ -1024,6 +1024,37 @@ def test_library_delete_is_quick_with_many_rounds():
     print('ok deleting a Library entry searches the text before parsing')
 
 
+def test_a_copy_opens_without_faces_the_editor_cannot_keep():
+    """The street needs both faces of a roofless wall; the editor draws one."""
+    ident = plan_id()
+    street.delete(ident)
+    opened = street.open_work(ident, 'original')
+    body = copy_body(ident, opened)
+    body['template']['frontage_ft'] = 44.5
+    walls = [w for w in body['template']['plan']['buildings'][0]['walls'] if w['exterior']]
+    walls[0]['outside_faces'], walls[1]['outside_faces'] = ['right', 'left'], ['left']
+    street.save_copy(ident, body)
+    # Work goes on from the older house, but the street shows this size.
+    assert street.open_work(ident)['saved'] == {'frontage_ft': 44.5, 'depth_ft': body['template']['depth_ft']}
+    row = street.open_work(ident, 'copy')
+    assert row['saved']['frontage_ft'] == 44.5
+    shown = {w['id']: w.get('outside_faces') for w in row['opened']['buildings'][0]['walls']}
+    assert shown[walls[0]['id']] is None and shown[walls[1]['id']] == ['left']
+    kept = {w['id']: w.get('outside_faces') for w in row['template']['plan']['buildings'][0]['walls']}
+    assert kept[walls[0]['id']] == ['right', 'left'], 'the next save still knows the saved house'
+    for faces in ('right', [], ['bogus'], ['left', 'left']):
+        broken = copy_body(ident, row)
+        broken['template']['plan']['buildings'][0]['walls'][0]['outside_faces'] = faces
+        try:
+            street.save_copy(ident, broken)
+        except ValueError as exc:
+            assert 'outside faces' in str(exc), exc
+        else:
+            raise AssertionError(faces)
+    street.delete(ident)
+    print('ok a saved copy opens without faces the editor cannot keep')
+
+
 def test_leftovers_are_swept():
     ident = plan_id()
     folder = street.root(ident)
@@ -1097,5 +1128,6 @@ if __name__ == '__main__':
     test_counters_survive_damaged_meta()
     test_valid_json_that_is_not_an_object()
     test_library_delete_is_quick_with_many_rounds()
+    test_a_copy_opens_without_faces_the_editor_cannot_keep()
     test_leftovers_are_swept()
     test_redirect_dot_segments()

@@ -235,7 +235,10 @@ for(const {base,opened,edited,name,faces,painted}of input.rows)try{
  assert.deepEqual(wrong,[],where);
  // The house editor draws a wall no differently: it never writes these marks.
  assert.ok(now.walls.every(w=>!('outside_faces'in w)));
- // Saving again changes nothing.
+ // Saving again changes nothing, and new paint leaves every wall as it was.
+ assert.deepEqual(templateFromEdit(t,t.plan,structuredClone(t.plan)),{template:t,notes:[]},where+' saved again');
+ const repainted=structuredClone(t.plan);repainted.buildings[0].materials.siding={...repainted.buildings[0].materials.siding,color:'#123456'};
+ assert.deepEqual(templateFromEdit(t,t.plan,repainted).template.plan.buildings[0].walls,b.walls,where+' painted and saved again');
  console.log(`STANDS ${where}: ${t.frontage_ft.toFixed(1)} by ${t.depth_ft.toFixed(1)} ft (was ${base.frontage_ft} by ${base.depth_ft}), ${seen} spots on new walls, ${kept} on old ones`);
 }catch(e){failed++;console.log('FAIL '+base.id+' '+name+': '+e.message.slice(0,1500));}
 function onLine(p,w){const d=w.to.map((v,k)=>v-w.from[k]),n=d[0]*d[0]+d[1]*d[1],s=Math.max(0,Math.min(1,((p[0]-w.from[0])*d[0]+(p[1]-w.from[1])*d[1])/n));return Math.hypot(...p.map((v,k)=>v-w.from[k]-s*d[k]))<.1;}

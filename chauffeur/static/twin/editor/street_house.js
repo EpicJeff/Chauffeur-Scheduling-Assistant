@@ -31,7 +31,7 @@ export async function openStreetHouse() {
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from }) });
     const data = JSON.parse(await response.text());
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not open the street house.');
-    Object.assign(street, { opened: data.opened, template: data.template, round: data.round, generation: data.generation, from: data.from });
+    Object.assign(street, { opened: data.opened, template: data.template, round: data.round, generation: data.generation, from: data.from, saved: data.saved });
     return data;
   };
   street.hasCopy = async signal => {

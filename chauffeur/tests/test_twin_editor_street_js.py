@@ -291,7 +291,7 @@ try {
  window.fetch=globalThis.fetch=async(url,init={})=>{
   url=String(url);calls.push([url,init]);if(init.signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'});
   if(url.endsWith(failPath)&&failPath)throw Error('offline');
-  if(url===prefix+'api/house/street-houses/cape_cod_a/open')return response(200,{opened,template,round,generation,from});
+  if(url===prefix+'api/house/street-houses/cape_cod_a/open')return response(200,{opened,template,round,generation,from,saved:null});
   if(url===prefix+'api/house/street-houses')return response(200,[{id:template.id,edited:copy}]);
   if(url.endsWith('/neighbourhood/templates/cape_cod_a.json'))return response(200,config.template);
   if(url===workspace+'api/house/twin/kit/modern_farmhouse')return response(200,config.kit);
@@ -371,10 +371,15 @@ try {
  assert.ok(builderKit.manifest['household-test'],'fresh household materials are present');
  // A new size changes which lots take the house, so the save says so.
  const said=async mode=>{saveMode=mode;const {message,notes}=await invoke();saveMode='ok';assert.deepEqual(notes,['Other buildings were left out.']);return message;};
- const size=(w,d)=>` This house is now ${Math.round(startTemplate.frontage_ft+w)} by ${Math.round(startTemplate.depth_ft+d)} ft, so smaller lots may show a different house.`;
- assert.equal(await said('wider'),'Saved to the street. Other buildings were left out.'+size(1.2,0));
- assert.equal(await said('deeper'),'Saved to the street. Other buildings were left out.'+size(0,-1.2));
- for(const mode of ['nearly','ok'])assert.equal(await said(mode),'Saved to the street. Other buildings were left out.','under a foot is the same size');
+ const grew='smaller lots may show a different house',shrank='other lots may show it',plain='Saved to the street. Other buildings were left out.';
+ const size=(w,d,what)=>` This house is now ${Math.round(startTemplate.frontage_ft+w)} by ${Math.round(startTemplate.depth_ft+d)} ft, so ${what}.`;
+ assert.equal(await said('wider'),plain+size(1.2,0,grew));
+ assert.equal(await said('wider'),plain,'the same size as the last save');
+ assert.equal(await said('deeper'),plain+size(0,-1.2,shrank),'compared with the last save, not with the opened house');
+ for(const mode of ['nearly','ok'])assert.equal(await said(mode),plain,'under a foot is the same size');
+ // Work resumed after a save starts from an older house than the street shows.
+ street.saved={frontage_ft:startTemplate.frontage_ft+3,depth_ft:startTemplate.depth_ft};
+ assert.equal(await said('wider'),plain+size(1.2,0,shrank));
  for(const path of ['/kit/modern_farmhouse','/materials/manifest','/editor/state']){
   failPath=path;const before=putCount;await assert.rejects(invoke(),/again|edits|connect/i);assert.equal(putCount,before);
  }

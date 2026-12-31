@@ -2,6 +2,8 @@ import {templateProblems, templateFootprint, outlineClass, outlineContains, tran
 import {planMainFinishes} from './types.js';
 import {outlineFromWalls,inside} from './template_outline.js';
 import {porchStairFootprint} from '../porch_stairs.js';
+import {sectionHeight,heightAt} from '../twin_roof.js';
+import {roofPoint} from '../roof_supports.js';
 import {PORCH_FIREPLACE} from '../porch_fireplaces.js';
 import {roomFireplaceFrame, roomFireplaceError} from '../room_fireplaces.js';
 
@@ -406,43 +408,93 @@ function onWholeWalls(b,opened,edited){
 
 // The editor marks every wall a person draws as an inside wall, and the street
 // shows outside walls only. So the finished house itself says which walls can
-// be seen from outside: those with open air beside them, at their own floor's
-// outline or in a room without a roof. A wall that shipped as an outside wall
-// stays one when a new room leans on it, and keeps facing the way it did.
-function outsideWalls(b,opened){
-  const within=(rect,p)=>rect&&p.every((v,k)=>v>=rect[k]-EPS&&v<=rect[k+2]+EPS);
-  const right=w=>{const d=w.to.map((v,k)=>v-w.from[k]),n=Math.hypot(...d);return [d[1]/n,-d[0]/n];};
-  // The face the twin takes for the outside one when nothing else is said.
-  const usual=(body,w)=>{
-    const n=right(w),p=w.from.map((v,k)=>(v+w.to[k])/2+n[k]*.1),outline=body.levels.find(l=>l.id===w.level)?.outline;
-    return outline?.length&&inside(outline,p)?'left':'right';
+// be seen from outside: those with open air beside them, at any height. Nothing
+// is remembered from an earlier save, so nothing can go stale.
+const STEP=1,BESIDE=.45; // feet between two looks at a wall, and from its line to the air beside it
+// Is there open air at a point of this house, at a height?
+function openAir(body){
+  const levels=body.levels||[],floors=levels.filter(l=>l.outline?.length),top=l=>l.elevation+(l.ceiling??9);
+  const roofs=(body.roof?.sections||[]).filter(s=>drawn(s)&&s.rect?.length===4).map(section=>{
+    const floor=levels.find(l=>l.id===section.level);
+    if(Number.isFinite(section.plate))return {section,floor};
+    // A roof that names no height stands on the walls of its floor.
+    return {section:{...section,plate:top(floor||levels.reduce((a,b)=>top(b)>top(a)?b:a))},floor};
+  });
+  // The roof of a lower floor is no roof for the rooms upstairs, however high
+  // its ridge comes up beside them. Only one that stands on their own walls is.
+  const roofsOf=l=>roofs.filter(({section,floor})=>section.plate>=top(l)-2||floor&&floor.elevation>=l.elevation-EPS).map(r=>r.section);
+  // An eave is no cover for the ground beside the house.
+  const over=(s,p)=>{const q=s.roof_frame?roofPoint(s,p,true):p;return q.every((v,k)=>v>=s.rect[k]-EPS&&v<=s.rect[k+2]+EPS);};
+  const cover=(l,p)=>Math.max(-Infinity,...roofsOf(l).filter(s=>over(s,p)).map(s=>sectionHeight(s,...p)??-Infinity));
+  const open=(p,z)=>{
+    const here=floors.filter(l=>inside(l.outline,p)),rooms=here.filter(l=>l.elevation<=z);
+    if(!rooms.length)return true;
+    const room=rooms.reduce((a,b)=>b.elevation>a.elevation?b:a);
+    return cover(room,p)<z&&!(z<=top(room)+1&&here.some(l=>l.elevation>z));
   };
-  const seen=(body,w)=>{
-    const level=body.levels.find(l=>l.id===w.level),n=right(w),length=Math.hypot(...w.to.map((v,k)=>v-w.from[k]));
-    if(!level)return [];
-    const z=level.elevation+Math.min(w.height??Infinity,level.ceiling??9)/2,steps=Math.max(4,Math.ceil(length));
-    const floors=body.levels.filter(l=>l.outline?.length&&l.elevation<=z&&z<=l.elevation+(l.ceiling??9)+1);
-    const above=body.levels.filter(l=>l.outline?.length&&l.elevation>z);
-    const roofs=[...body.roof?.sections||[],...body.roof?.extensions||[]].filter(s=>s.level===w.level||!(s.plate<=level.elevation+1));
-    const open=p=>!floors.some(l=>inside(l.outline,p))||!above.some(l=>inside(l.outline,p))&&!roofs.some(s=>within(s.rect,p));
-    return ['left','right'].filter((side,k)=>{
-      const out=k?.45:-.45,at=i=>w.from.map((v,k)=>v+(w.to[k]-v)*(i+.5)/steps+n[k]*out);
-      const count=Array.from({length:steps},(_,i)=>open(at(i))).filter(Boolean).length;
-      return count*length/steps>=Math.min(.5,length/2);
-    });
+  // The heights where a wall stands at this point: its own roof can cut it lower.
+  const heights=(w,p)=>{
+    const level=levels.find(l=>l.id===w.level),end=Math.min(level.elevation+(w.height??level.ceiling??9),heightAt(roofsOf(level),...p)??Infinity)-1;
+    const out=[];for(let z=level.elevation+1;z<=end;z+=STEP)out.push(z);
+    return out.length?out:[(level.elevation+Math.max(level.elevation,end+1))/2];
+  };
+  return {open,heights,outline:id=>levels.find(l=>l.id===id)?.outline,has:id=>levels.some(l=>l.id===id)};
+}
+const span=w=>Math.hypot(...w.to.map((v,k)=>v-w.from[k]));
+const toRight=w=>{const n=span(w);return [(w.to[1]-w.from[1])/n,(w.from[0]-w.to[0])/n];};
+// The spots to look at along a wall, on its line and on both its faces.
+function spots(w){
+  const n=toRight(w),steps=Math.max(4,Math.ceil(span(w)/STEP));
+  return Array.from({length:steps},(_,i)=>{
+    const p=w.from.map((v,k)=>v+(w.to[k]-v)*(i+.5)/steps),beside=d=>p.map((v,k)=>v+n[k]*d);
+    return {p,left:beside(-BESIDE),right:beside(BESIDE)};
+  });
+}
+// The face the twin takes for the outside one when nothing else is said.
+function usualFace(air,w){
+  const n=toRight(w),outline=air.outline(w.level);
+  return outline?.length&&inside(outline,w.from.map((v,k)=>(v+w.to[k])/2+n[k]*.1))?'left':'right';
+}
+// The faces with open air beside them, the main one first: gables and trim go there.
+function openFaces(air,w){
+  const rows=spots(w),faces=['left','right'].filter(side=>
+    rows.filter(r=>air.heights(w,r.p).some(z=>air.open(r[side],z))).length*span(w)/rows.length>=Math.min(.5,span(w)/2));
+  return usualFace(air,w)==='right'?faces.reverse():faces;
+}
+const facesOf=(air,w)=>!w.exterior?[]:w.outside_faces||[usualFace(air,w)];
+function markFaces(air,w,faces){
+  w.exterior=!!faces.length;
+  if(!w.exterior)delete w.cladding_split; // Lower cladding belongs to outside walls.
+  if(faces.length===2||faces.length&&faces[0]!==usualFace(air,w))w.outside_faces=[...faces];else delete w.outside_faces;
+}
+function outsideWalls(b,base){
+  const now=openAir(b),was=openAir(base),shape=w=>[w.level,w.kind||'solid',w.height,w.from,w.to];
+  // Nothing changed beside this stretch: the same air at the same places.
+  const still=w=>spots(w).every(r=>[...was.heights(w,r.p),...now.heights(w,r.p)].every(z=>
+    ['left','right'].every(side=>was.open(r[side],z)===now.open(r[side],z))));
+  // The stretch of a shipped wall that a piece of it covers, on the shipped
+  // line: the editor moves a line by up to .3 ft when it opens a plan.
+  const stretch=(w,v)=>{
+    const n=span(v),d=v.to.map((x,k)=>(x-v.from[k])/n),at=p=>[0,1].reduce((s,k)=>s+(p[k]-v.from[k])*d[k],0);
+    const [a,z]=[w.from,w.to].map(at),off=p=>Math.abs((p[0]-v.from[0])*d[1]-(p[1]-v.from[1])*d[0]);
+    if(z<=a||off(w.from)>.35||off(w.to)>.35||a<-.35||z>n+.35)return null;
+    const point=s=>v.from.map((x,k)=>x+d[k]*Math.max(0,Math.min(n,s)));
+    return {...v,from:point(a),to:point(z)};
   };
   for(const w of b.walls||[]){
-    if(w.kind==='separator'||!drawn(w))continue;
-    const before=parentOf(w,opened.walls),now=seen(b,w),was=before?seen(opened,before):[],fresh=now.filter(side=>!was.includes(side));
-    let faces;
-    if(before&&w.exterior)faces=[...new Set([...before.outside_faces||[usual(opened,before)],...fresh])];
-    else if(fresh.length){w.exterior=true;faces=now;}
-    else continue;
-    // The first one named is the main one: gables and trim go on that side.
-    const main=before&&w.exterior&&faces.length?faces[0]:usual(b,w);
-    delete w.outside_faces;
-    if(faces.length===2)w.outside_faces=main==='left'?['left','right']:['right','left'];
-    else if(faces[0]!==usual(b,w))w.outside_faces=faces;
+    const v=parentOf(w,base.walls);
+    if(v&&equal(shape(w),shape(v))&&(!span(w)||!now.has(w.level)||usualFace(now,w)===usualFace(was,v)&&still(v))){
+      // Nobody touched this wall or what is beside it.
+      for(const key of ['exterior','outside_faces'])if(v[key]===undefined)delete w[key];else w[key]=copy(v[key]);
+      continue;
+    }
+    if(w.kind==='separator'||!drawn(w)||!now.has(w.level)||!span(w)){delete w.outside_faces;continue;}
+    let faces=openFaces(now,w);
+    // A few shipped walls are marked by hand, against the rule. A piece of one
+    // keeps that mark until something beside it changes.
+    const part=v&&v.kind!=='separator'&&stretch(w,v);
+    if(part&&still(part)&&!equal(facesOf(was,v),openFaces(was,v)))faces=facesOf(was,v);
+    markFaces(now,w,faces);
   }
 }
 
@@ -490,7 +542,7 @@ export function templateFromEdit(base,opened,edited){
     const before=o.buildings[0].levels.find(v=>v.id===l.id),after=e.buildings[0].levels.find(v=>v.id===l.id);
     if(l.outline?.length&&before&&after&&equal(before.outline,after.outline))l.outline=reshape(l.outline,l.id);
   }
-  outsideWalls(b,o.buildings[0]);
+  outsideWalls(b,base.plan.buildings[0]);
   const geometry=body=>({walls:(body.walls||[]).map(w=>({id:w.id,level:w.level,from:w.from,to:w.to,footprint:w.footprint})).sort((a,b)=>a.id.localeCompare(b.id)),
     footprint:body.footprint,levels:(body.levels||[]).map(l=>({id:l.id,outline:l.outline})).sort((a,b)=>a.id.localeCompare(b.id))});
   const wallsChanged=!equal(geometry(o.buildings[0]),geometry(e.buildings[0]));

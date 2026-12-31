@@ -92,6 +92,10 @@ test('a door style survives a nonzero wall stretch', () => {
 for (const id of ['modern_box_a','modern_box_b']) {
   test(id+' refuses an unknown traced door style', () => {
     const q=JSON.parse(readFileSync(input.root+'/static/twin/neighbourhood/templates/'+id+'.json','utf8'));
+    const faced=faces=>{const p=structuredClone(q),w=p.plan.buildings[0].walls.find(w=>w.exterior);w.outside_faces=faces;return t.templateProblems(p).some(e=>e.includes('outside_faces'));};
+    for(const faces of [['left'],['right','left']])assert.ok(!faced(faces),id+' '+faces);
+    for(const faces of ['right',[],['bogus'],['left','left'],null])assert.ok(faced(faces),id+' '+JSON.stringify(faces));
+    {const p=structuredClone(q),w=p.plan.buildings[0].walls[0];w.exterior=false;w.outside_faces=['left'];assert.ok(t.templateProblems(p).some(e=>e.includes('outside_faces')),'an inside wall has none');}
     q.plan.buildings[0].openings.find(o=>o.door_style).door_style='no_such_style';
     assert.ok(t.templateProblems(q).some(error=>error.includes('door_style')),id);
   });

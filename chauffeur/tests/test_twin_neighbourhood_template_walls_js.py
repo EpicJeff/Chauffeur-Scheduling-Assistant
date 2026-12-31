@@ -254,6 +254,21 @@ await test('open walls',async()=>{
  }
  assert.deepEqual(outlineFromWalls(old,was,[...was,...room(4,2,5)]),old,'a room inside changes nothing');
  assert.deepEqual(outlineFromWalls(old,was,[...was,wall('n',[20,5],[30,5])]),old,'a wall that leads nowhere is no wing');
+ // Two new walls joined outside the house are an unfinished room, however they
+ // stand; one straight wall is not, in one piece or in two.
+ for(const [name,...lines]of [['an open L',[20,2],[30,2],[30,8]],['a U with a gap',[20,2],[30,2],[30,4],null,[30,8],[20,8]],['a corner that stands apart',[24,2],[34,2],[34,8]]]){
+  const extra=[];lines.forEach((p,i)=>{if(p&&lines[i+1])extra.push(wall('n'+i,p,lines[i+1]));});
+  for(const level of [undefined,'main'])assert.equal(outlineFromWalls(old,was,[...was,...extra],level),null,name);
+ }
+ assert.deepEqual(outlineFromWalls(old,was,[...was,wall('n0',[20,2],[25,2]),wall('n1',[25,2],[30,2])]),old,'a straight wall in two pieces');
+ assert.equal(outlineFromWalls(old,[...was,wall('n0',[20,2],[30,2])],[...was,wall('n0',[20,2],[30,2]),wall('n1',[30,2],[30,8])]),null,'the second wall drawn after the first was saved');
+ // A wall moved in keeps its place when another one goes; it never springs back.
+ const shallow=(gap,...gone)=>{const out=structuredClone(was);out[0].from[1]=out[0].to[1]=2;out[1].from[1]=2;out[3].to[1]=2+gap;return out.filter(w=>!gone.includes(w.id));};
+ const moved=[[0,2],[20,2],[20,10],[0,10]];
+ assert.deepEqual(outlineFromWalls(old,was,shallow(0)),moved);
+ assert.deepEqual(outlineFromWalls(old,was,shallow(0,'c')),moved,'the wall across was taken away');
+ assert.deepEqual(outlineFromWalls(old,was,shallow(0,'d')),moved,'the wall beside it was taken away');
+ assert.equal(outlineFromWalls(old,was,shallow(7)),null,'a gap of seven feet beside it');
  // One half of the back wall moved in beside the other, which nobody touched.
  const split=[was[0],was[1],wall('c',[20,10],[10,10]),wall('d',[10,10],[0,10]),was[3],wall('m',[10,0],[10,10])],half=structuredClone(split);
  half[3].from=[10,8];half[3].to=[0,8];half[4].from=[0,8];half[5].to=[10,8];
