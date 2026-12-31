@@ -20,7 +20,7 @@
    none of them can drift apart — and so that, once enforcement is on, a page
    that is refused always has a way to sign in. #}
 
-<div x-data="adminGate()" x-init="init()">
+{% if not street_wrapper_only %}<div x-data="adminGate()" x-init="init()">{% endif %}
 
   {# The token rides every same-origin request from this page. Installed
      unconditionally: it must be in place BEFORE any panel fetches, not after
@@ -81,7 +81,7 @@
         return _fetch(input, init);
       };
     })();
-  </script>
+  </script>{% if not street_wrapper_only %}
 
   <template x-if="state === 'first-run'">
     <div class="fixed inset-0 z-[9000] bg-gray-950/95 flex items-center justify-center p-6">
@@ -266,3 +266,4 @@ function adminGate() {
   };
 }
 </script>
+{% endif %}

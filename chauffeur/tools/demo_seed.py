@@ -5230,3 +5230,13 @@ def seed_argyle_look():
         values[name] = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
     argyle_look.save_pictures(argyle_look.key(look), values, household=True, member_id='avery')
     argyle_look.set_own('avery', {'tint': '#2fa79a', 'hat': {'id': 'crown', 'color': '#d9ab42'}, 'scarf': {'id': 'knitted', 'color': '#d65f86'}})
+
+
+def seed_street_editor():
+    """A public built-in plan in the demo's isolated street workspace."""
+    root = _require_demo_storage('demo street editor seed')
+    from pathlib import Path
+    from services import twin_store, twin_street_houses
+    if not Path(twin_store.DATA_DIR).resolve().is_relative_to(root):
+        raise RuntimeError('demo street editor seed refused non-demo twin store')
+    return twin_street_houses.open_work('cape_cod_a', 'original')

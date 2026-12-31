@@ -545,7 +545,7 @@ export function createCards({ getPlan, getModel = () => null, getKit = () => ({}
     if (haLink && ['room', 'yard_rooms', 'building', 'anchor'].includes(kind) && !['meter','electric_panel','charger','parking'].includes(piece.kind)) {
       haSection = document.createElement('section'); host.append(haSection); drawHaSection(record);
     }
-    host.append(button('Ask Argyle about this', () => ask(selection)));
+    if (ask) host.append(button('Ask Argyle about this', () => ask(selection)));
     if (piece.state === 'ghost' || flags.length) {
       acceptButton = button('Looks right', async () => { await pending; await edit({ op: 'accept', building: building.id, pieces: [piece.id] }); draw(); });
       host.append(acceptButton);

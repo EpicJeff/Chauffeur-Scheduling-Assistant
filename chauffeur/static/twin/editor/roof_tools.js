@@ -132,6 +132,7 @@ export function createRoofTools({ view, tools, getPlan, op, canEdit, panel, sign
   }, { capture: true });
   signal.addEventListener('abort', release, { once: true });
   return {
+    active: () => !!mode && mode !== 'choices',
     cancel, floorChanged: cancel, addDormer: () => choose('dormer'),
     pointerDown(event) {
       if (!mode || mode === 'choices' || !canEdit()) return false;

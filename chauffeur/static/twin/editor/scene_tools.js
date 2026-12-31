@@ -47,7 +47,7 @@ const rotatePoint = (p, angle) => {
   return [Math.cos(a) * p[0] - Math.sin(a) * p[1], Math.sin(a) * p[0] + Math.cos(a) * p[1]];
 };
 
-export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, edit, op, onSettle, onGestureEnd, applyBatch = (ops, options) => op({ op: 'batch', ops }, options), panel, canEdit, signal, onInteract, addDormer, siteHits, pickSite, padHits, fixtureHits, isPickable = () => true, visibility, library, api, onDrawFeature, dock, openHouseMaterials, surfaceAt, groundPoint }) {
+export function createSceneTools({ houseOnly = false, view, getPlan, getModel, getKit, getSheets, edit, op, onSettle, onGestureEnd, applyBatch = (ops, options) => op({ op: 'batch', ops }, options), panel, canEdit, signal, onInteract, addDormer, siteHits, pickSite, padHits, fixtureHits, isPickable = () => true, visibility, library, api, onDrawFeature, dock, openHouseMaterials, surfaceAt, groundPoint }) {
   const el = id => document.getElementById(id), canvas = view.renderer3.domElement;
   const measureLayer = document.createElement('div'); measureLayer.className = 'editor-measure'; canvas.parentElement.append(measureLayer);
   const measure = createMeasure({ view, getPlan, layer: measureLayer });
@@ -337,7 +337,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
   let linkReadAt = 0, lightNamesSignature = lightFixtureNamesSignature(getPlan(),haLink.state());
   const cards = createCards({ getPlan, getModel, getKit, getLabel, getSelection: roomSelection.current, getFieldLabels: () => getSheets().field_labels || {}, edit: change => change.op === 'set' && change.field === 'rotation'
     ? rotate(change.building, change.value - (getPlan().buildings.find(b => b.id === change.building)?.rotation || 0)) : edit(change),
-    dock, op, applyBatch, focusRoom: pick => roomSelection.focusRoom(pick), leaveRoom: () => roomSelection.leaveRoom(), selectionStore, visibility, view, chooseDestination, addDormer, canEdit, select, setTool, library, haLink, onDrawFeature, openHouseMaterials, removeSelection: () => selectionStore.members().length > 1 ? removeSelected() : null, splitWall: armSplit, loadMaterialNames: readMaterialNames, preview: plan => view.rebuild(plan, { preserveYard: true }), ask: item => panel.focusSelection(item, getLabel(item)) });
+    dock, op, applyBatch, focusRoom: pick => roomSelection.focusRoom(pick), leaveRoom: () => roomSelection.leaveRoom(), selectionStore, visibility, view, chooseDestination, addDormer, canEdit, select, setTool, library, haLink, onDrawFeature, openHouseMaterials, removeSelection: () => selectionStore.members().length > 1 ? removeSelected() : null, splitWall: armSplit, loadMaterialNames: readMaterialNames, preview: plan => view.rebuild(plan, { preserveYard: true }), ask: houseOnly ? null : item => panel.focusSelection(item, getLabel(item)) });
   signal?.addEventListener('abort', () => cards.dispose(), { once: true });
   const handleSelection = () => isPickable(roomSelection.current()) ? roomSelection.current() : {};
   function gizmoSelection() {
@@ -758,6 +758,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     if (name === 'measure') measure.arm();
   }
   async function sheet(key = floor()?.key, show = !sheetOn) {
+    if (houseOnly) return;
     const target = levels().find(l => l.key === key); if (!target) return;
     sheetOn = show; el('rail-sheet').setAttribute('aria-pressed', String(show));
     el('layer-sheet')?.setAttribute('aria-pressed', String(show));
@@ -1541,6 +1542,7 @@ export function createSceneTools({ view, getPlan, getModel, getKit, getSheets, e
     // The link is read when the house changed, while a room, building or anchor card
     // is open, and otherwise once per idle interval: never on every build poll.
     refreshLink(changed = true) {
+      if (houseOnly) return Promise.resolve(null);
       const record = selection && findPiece(getPlan(), selection.pieceId, selection.buildingId);
       const open = ['room', 'building', 'anchor'].includes(record?.kind);
       if (!changed && !open && haLink.state() && Date.now() - linkReadAt < idleInterval) return Promise.resolve(haLink.state());

@@ -113,5 +113,5 @@ export function createHistory({ getRound, getBuild, canEdit, refresh, latest, si
     later(key === 'z' && !event.shiftKey);
   }, { signal });
   sync();
-  return { perform, record, sync, clear() { undo.length = redo.length = 0; sync(); } };
+  return { perform, record, sync, pending: () => pending, clear() { undo.length = redo.length = 0; sync(); } };
 }

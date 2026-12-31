@@ -153,7 +153,7 @@ function openingPatchHasGhost(before, after, walls, gableSections = null, gableI
     || (b.anchors || []).some(a => walls.has(a.host?.wall) && a.state === 'ghost'));
 }
 
-export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, standalone = false } = {}) {
+export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, round = null, lighting = null, bake = true, bakedLightExpected = false, site = {}, stage = null, liveUpdates = true, requiredPlants, viewer = false, bakedSource = false, qualityStorage, bakedStatus, standalone = false, houseOnly = false } = {}) {
   kit = kit || {};
   kit.manifest ||= manifest(kit);
   // Owner decision 2026-11-21 supersedes B15: the editor bakes on request;
@@ -431,6 +431,8 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
   let heldSeats = null;
   // The plan the yard was last built for, or is being built for.
   let yardPlan = null;
+  // The yard build under way: what it was started for.
+  let yardBuilding = null;
   // The plan the scene last settled, rebuilt or took over. `plan` is also written by previews and their cancel.
   let acceptedPlan = plan;
   // A model that arrives under a gesture or over a preview would be placed off the accepted plan, and the end of the
@@ -4161,6 +4163,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       const previous = yardGroup, materials = new Map(previous?.userData.materials);
       const retained = () => expandKeepMaterials([...(twin?.materials.values() || []), ...(yardGroup?.userData.materials?.values() || [])]);
       let group;
+      yardBuilding = { task, version, plan: nextPlan, key: yardKey(nextPlan, kit, tier, { viewing: !editor, stage:stageForPlan(nextPlan), looks, bakedPlantCards: bakedHouse, livePlantCards, bakedHouse }) };
       try {
         const stop = editSpan(timing?.detail, 'yard');
         try { ({ group } = await buildYard(nextPlan, kit, tier, { viewing: !editor, looks, stage:stageForPlan(nextPlan), bakedPlantCards: bakedHouse, livePlantCards, bakedHouse, materials, timing: timing?.detail, previous, skyCover: twin?.skyCover, renderer: renderer3, compileAsync: compileFor, drawPlantCards, canPrebake: () => !disposed && view.ready && !compiling, onFireplaceModelLoaded: (id,data) => {if(twin){twin.fireplaceModelFrames.set(id,data);twin.refreshFireplaceEffects?.(nextPlan);}}, notify: () => { if (!disposed) render(); } })); }
@@ -4767,7 +4770,10 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       syncStage(plan);
       // Baked keeps its bound ground; other tiers replace only terrain on a ready/gone transition.
       yardGroup?.userData.showNeighbourhood?.(neighbourhoodReady);
-      if(twin && yardGroup?.userData.yardKey!==yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks,bakedPlantCards:bakedHouse,livePlantCards,bakedHouse})){
+      // The street announces itself more than once. A yard already being built for this same stage carries on.
+      const wantedYard=twin&&yardKey(plan,kit,tier,{viewing:!editor,stage:stageForPlan(plan),looks:twin.looks,bakedPlantCards:bakedHouse,livePlantCards,bakedHouse});
+      const underWay=view.yardSettling&&yardBuilding?.task===yardTask&&yardBuilding.version===revision&&yardBuilding.plan===plan&&yardBuilding.key===wantedYard;
+      if(twin && !underWay && yardGroup?.userData.yardKey!==wantedYard){
         deferYard(plan,revision);
       }
       handle?.setWireframe(['wireframe','clay'].includes(state.viewMode));
@@ -4777,7 +4783,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       if(!view.looping)render();
     }
     const materialCaches = new WeakMap();
-    if (!kit.bakeOnly) neighbourhoodSwitch = createNeighbourhoodSwitch({
+    if (!houseOnly && !kit.bakeOnly) neighbourhoodSwitch = createNeighbourhoodSwitch({
       mount() {
         const neighbourMaterials=new Map();
         const neighbourRole=r=>{
@@ -4833,7 +4839,7 @@ export async function mountTwin(el, { plan, kit, tier, preserveCamera = false, r
       },
     });
     void neighbourhoodSwitch?.ready.catch(error=>console.error('Neighbourhood could not mount',error));
-    if(editor)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
+    if(editor && !houseOnly)view.neighbourhoodControl=mountNeighbourhoodControl(view,{editor:true});
     // Keep the outline program referenced for editor selection and the viewer
     // street-house card, so opening either never links a shader on the tap frame.
     if (compileFor && (editor || viewer && !['panel','kiosk','tabs'].some(key=>search.has(key)))) await view.compileModelMaterials(new THREE.Group().add(selectionWarm, selectionBoxWarm));

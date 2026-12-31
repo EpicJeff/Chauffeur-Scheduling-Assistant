@@ -138,7 +138,7 @@ export function snapFootprint(building, outline, suggestions) {
   return best && { position: best.position, rotation: best.rotation };
 }
 
-export function createLotTools({ view, getPlan, getSheets, getSelection, select, pauses, op, reload, canEdit, signal, dock }) {
+export function createLotTools({ houseOnly = false, view, getPlan, getSheets, getSelection, select, pauses, op, reload, canEdit, signal, dock }) {
   const canvas = view.renderer3.domElement, parent = canvas.parentElement;
   const layer = document.createElement('div'); layer.className = 'editor-handles'; parent.append(layer);
   const labels = document.createElement('div'); labels.className = 'editor-dimensions'; parent.append(labels);
@@ -153,7 +153,7 @@ export function createLotTools({ view, getPlan, getSheets, getSelection, select,
   const drafts = new Map();
   let sceneKey = '', cancelFootprint = null;
   const place = () => getSheets().place || { buildings: [], lot: {} };
-  const read = () => place().lot?.read;
+  const read = () => houseOnly ? null : place().lot?.read;
   const suggestions = () => (read()?.suggestions || []).filter(s => s.state === 'open');
   let drawnSuggestions = [];
   const lotOutline = () => read()?.lot || place().lot?.placement?.outline || getPlan()?.site?.lot || [];

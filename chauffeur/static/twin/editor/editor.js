@@ -48,6 +48,12 @@ const emptyPlan = () => ({ schema: 'chauffeur.twin.plan/2', units: 'ft', buildin
 
 export async function boot() {
   const hooks = window.__editor = { ready: false };
+  let street;
+  try { street = await api.openStreetHouse(); }
+  catch (error) { report(error); return; }
+  // Household-only controllers are never constructed in a street workspace.
+  const idleController = { setRound() {}, update() {}, request() {}, dispose() {}, render() {},
+    open() {}, close() {}, sync() {}, message() {}, readOnly() {}, reset() {} };
   let view = null, snapshot = { plan: null, rounds: [], cost: {}, build: null };
   let sheets = { sources: [], page_roles: [] };
   let currentBuild = null, ghostBuild = null, renderedGhosts = 0;
@@ -63,11 +69,11 @@ export async function boot() {
   const gestureActive = () => !!(tools?.dragging?.() || lot?.dragging?.() || devices?.dragging?.()
     || terrain?.dragging?.() || library?.dragging?.());
   let buildGhosts = null, checks = null, houses = null, drawingStarted = false;
-  const bakeQueue = createBakeQueue({keyParts: () => view?.bake?.keyParts?.()});
+  const bakeQueue = street ? idleController : createBakeQueue({keyParts: () => view?.bake?.keyParts?.()});
   const backgroundBake = {...bakeQueue, round: () => snapshot.current_round,
     bakeFinishedLight: runtime => startFinishedLightBake(bakeQueue, runtime, () => snapshot.current_round),
     bake: (runtime, force) => startEditorBake(bakeQueue, runtime, () => snapshot.current_round, force, start => statusChip.publishInTab(start))};
-  const statusChip = createStatusChip(el('editor-chip'), {
+  const statusChip = street ? idleController : createStatusChip(el('editor-chip'), {
     queue: bakeQueue,
     getSnapshot: () => snapshot, getRuntime: () => view?.bake,
     post: (path, body) => path === 'draft/reset' ? (history?.perform ?? (fn => fn()))(async () => {
@@ -82,7 +88,7 @@ export async function boot() {
     },
   }), seenBuildRounds = new Set();
   const lifecycle = new AbortController();
-  const lookQueue = createLookQueue({
+  const lookQueue = street ? idleController : createLookQueue({
     view: () => hooks.ready && !previewing && !resuming && !active(currentBuild) && !session.signedOut ? view : null,
     busy: () => gestureActive() || checkPointers.size || queue.pending() || answersPending || optimistic ||
       !view?.ready || view.houseSettling || view.yardSettling || view.hasPendingPreview?.({release:true}),
@@ -96,7 +102,7 @@ export async function boot() {
     lookQueue.request('published');
   }
   async function checkPublished() {
-    if (!hooks.ready || document.hidden || session.signedOut) return;
+    if (street || !hooks.ready || document.hidden || session.signedOut) return;
     try {
       const response = await fetch((window.chfBase ?? '../') + 'api/house/twin/revision',
         {cache:'no-cache',signal:lifecycle.signal});
@@ -206,8 +212,9 @@ export async function boot() {
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input'])
     document.addEventListener(type, checkActivity, { capture: true, signal: lifecycle.signal });
   window.addEventListener('blur', () => { checkPointers.clear(); if (checkPending) scheduleEditCheck(checkAttempts); }, { signal: lifecycle.signal });
-  let visibilityHouse = 'current', visibilityLoaded = false;
-  try { visibilityHouse = localStorage.getItem('chauffeur.editor.visibility.house') || 'current'; } catch { /* Storage can be unavailable. */ }
+  let visibilityHouse = street?.visibilityHouse || 'current', visibilityLoaded = false;
+  const visibilityKey = street?.visibilityKey || 'chauffeur.editor.visibility.house';
+  try { visibilityHouse = localStorage.getItem(visibilityKey) || visibilityHouse; } catch { /* Storage can be unavailable. */ }
   const visibility = createVisibility({ houseId: visibilityHouse });
   const existingPieceIds = plan => {
     const ids = [];
@@ -222,7 +229,7 @@ export async function boot() {
   };
   function loadVisibility(houseId, plan) {
     visibilityHouse = houseId || 'current'; visibilityLoaded = true;
-    try { localStorage.setItem('chauffeur.editor.visibility.house', visibilityHouse); } catch { /* Keep in memory. */ }
+    try { localStorage.setItem(visibilityKey, visibilityHouse); } catch { /* Keep in memory. */ }
     visibility.forHouse(visibilityHouse, existingPieceIds(plan));
   }
   const isPickable = candidate => {
@@ -248,9 +255,9 @@ export async function boot() {
   let welcomeShown = false, setupShown = false, materialBuilding = null;
   const dock = createDock({ host: el('editor-dock') });
   lifecycle.signal.addEventListener('abort', () => dock.dispose(), { once: true });
-  const listen = (node, type, handler, options = {}) => node.addEventListener(type, handler, { ...options, signal: lifecycle.signal });
+  const listen = (node, type, handler, options = {}) => { if (!street || !node.closest?.('[inert]')) node.addEventListener(type, handler, { ...options, signal: lifecycle.signal }); };
   const ghosts = new Map(), prompted = new Set();
-  const panel = createPanel({ dock, afterSay: async () => { await polling.pollNow(true); },
+  const panel = street ? street.panel(setStatus) : createPanel({ dock, afterSay: async () => { await polling.pollNow(true); },
     acceptPause: async () => {
       if (currentBuild?.state !== 'paused' || !currentBuild.pause) return false;
       if (currentBuild.pause.kind === 'draft') { pauses?.show(); return true; }
@@ -258,13 +265,13 @@ export async function boot() {
     } });
   const canEdit = () => !previewing && !session.signedOut && !menuBusy && !directing;
   const stepState = () => ({ model: snapshot.model, sheets, build: currentBuild });
-  const steps = createSteps(el('editor-steps'), { state: stepState(), onOpen(name) {
+  const steps = street ? idleController : createSteps(el('editor-steps'), { state: stepState(), onOpen(name) {
     if (name === 'Check it') { place?.close(false); checks?.show(); }
     else { checks?.dismiss(false); place?.open(name); }
   } });
   // The generation strip is absent in manual editing. Keep every setup step
   // reachable from Your place using the same builder and opening path.
-  const placeSteps = createSteps(el('place-steps'), { state: stepState(), tabs: true, onOpen: name => steps.open(name) });
+  const placeSteps = street ? idleController : createSteps(el('place-steps'), { state: stepState(), tabs: true, onOpen: name => steps.open(name) });
   // Keep the panel's check queue and its handler; only its display home moves.
   const checkCount = el('editor-flag-count');
   if (checkCount) el('editor-statusbar').append(checkCount);
@@ -326,7 +333,7 @@ export async function boot() {
     const showing = !host.hidden && host.parentElement?.classList.contains('properties-page') && !host.parentElement.hidden;
     if (!showing || materialBuilding !== building.id) {
       disposeMaterialSlots(); host.replaceChildren(); materialBuilding = building.id;
-      houseMaterialsShelf(host, building, { library: slotLibrary, ownSlot: row => materialSlots.push(row), getPlan: shownPlan, getKit: () => houseKit, canEdit,
+      houseMaterialsShelf(host, building, { houseOnly: !!street, library: slotLibrary, ownSlot: row => materialSlots.push(row), getPlan: shownPlan, getKit: () => houseKit, canEdit,
         op: applyOp, report, previewYardLook: plan => view?.previewYardLook?.(plan),
         getTier: () => view?.tier, grassDensityBudget: () => view?.grassDensityBudget?.(), grassStats: () => view?.grassStats?.(), plantStats: () => view?.plantStats?.() });
     }
@@ -518,7 +525,7 @@ export async function boot() {
       result = await request('edit', 'POST', { edit: op });
       const line = document.createElement('li'); line.textContent = plain(result.summary); el('editor-log').append(line);
     }
-    await polling.refreshState(); sheets = await request('sheets');
+    await polling.refreshState(); if (!street) sheets = await request('sheets');
     await renderScene(); timeline?.sync(currentBuild);
     lastSummary = result.summary;
     return result;
@@ -665,6 +672,10 @@ export async function boot() {
   function syncBuildButton() {
     syncSaveState();
     syncChip();
+    if (street) {
+      el('editor-house-name').textContent = `${street.name}, street house`;
+      history?.sync(); return;
+    }
     steps.render(stepState());
     placeSteps.render(stepState());
     el('editor-genbar').hidden = !directing && !['running', 'paused', 'stopped', 'checkpoint'].includes(currentBuild?.state);
@@ -782,7 +793,7 @@ export async function boot() {
     timeline?.sync(currentBuild);
     // Read the Home Assistant link beside the scene, never before it: a slow or
     // unreachable Home Assistant must not hold the editor's start, a poll or a save.
-    tools?.refreshLink(changed).then(async () => {
+    if (!street) tools?.refreshLink(changed).then(async () => {
       devices?.refresh();place?.refreshLink?.().catch(report);
       if(mirrorRepairAttempted||!snapshot.plan||!canEdit()||queue.pending()||gestureActive()||active(currentBuild)||tools?.haLink.state()?.available!==true)return;
       mirrorRepairAttempted=true;
@@ -807,12 +818,13 @@ export async function boot() {
     timeline?.sync(build);
   }
   async function loadSheets() {
+    if (street) return;
     sheets = await request('sheets');
     const photos = sheets.sources.filter(source => source.kind === 'photo').length;
     el('editor-source-count').textContent = `${sheets.sources.filter(source => source.kind === 'drawing').reduce((n, source) => n + source.pages, 0)} sheets \u00b7 ${photos} ${photos === 1 ? 'photo' : 'photos'}`;
     syncBuildButton();
   }
-  const polling = createPolling({
+  const polling = createPolling({ manual: !!street,
     async onState(state) {
       const round = roundOf(state);
       pushing = true;
@@ -908,7 +920,7 @@ export async function boot() {
     },
   });
 
-  place = createPlace({ request, getSheets: () => sheets,
+  place = street ? null : createPlace({ request, getSheets: () => sheets,
     reload: async () => { await polling.pollNow(true); await loadSheets(); },
     follow: id => polling.follow(id), canEdit: () => canEdit() && !resuming && !stopping, panel, lotTools: () => lot,
     onClose: () => { steps.close(); placeSteps.close(); }, getLink: () => tools?.haLink, getPlan: shownPlan, dialogs, steps: placeSteps });
@@ -937,7 +949,7 @@ export async function boot() {
     finally { stopping = false; syncBuildButton(); }
   });
   listen(el('editor-manage-sources'), 'click', () => steps.open('Your files'));
-  api.mountEditTiming({ toggle: el('menu-edit-timing'), overlay: el('editor-edit-timing'), send: el('menu-send-timing'),
+  if (!street) api.mountEditTiming({ toggle: el('menu-edit-timing'), overlay: el('editor-edit-timing'), send: el('menu-send-timing'),
     signal: lifecycle.signal, post: body => request('perf', 'POST', body, 'twin'), report,
     force: new URLSearchParams(location.search).get('timing') === '1' });
   listen(el('menu-upload'), 'click', () => steps.open('Your files'));
@@ -1095,6 +1107,7 @@ export async function boot() {
   });
   const signedOut = () => { polling.stop(); syncBuildButton(); setStatus('Home Assistant signed the tab out'); };
   const foreground = event => {
+    if (street) return;
     if (!document.hidden) {
       polling.resume().catch(report);
       if (event?.type === 'visibilitychange') lookQueue.request('visible');
@@ -1148,7 +1161,8 @@ export async function boot() {
     const kit = await request('kit/modern_farmhouse', 'GET', undefined, 'twin');
     houseKit = kit;
     view = await mountTwin(el('editor-scene'), { plan: emptyPlan(), kit, preserveCamera: true,
-      bake: { host: statusChip.bakeHost, background: backgroundBake, blocked: () => previewing ? 'Back to now to bake'
+      houseOnly: !!street, liveUpdates: !street,
+      bake: street ? false : { host: statusChip.bakeHost, background: backgroundBake, blocked: () => previewing ? 'Back to now to bake'
         : queue.pending() ? 'Saving edits; bake when they land'
         : JSON.stringify(previewPlan()) !== planText(shownPlan() || emptyPlan())
           ? 'Finish or cancel the preview to bake'
@@ -1163,7 +1177,7 @@ export async function boot() {
     mountViewMode(view, el('editor-mode'), { signal: lifecycle.signal });
     const fixturePlan = () => timeline?.preview() || shownPlan();
     view.lightPreview = mountLightPreview(view, { getPlan: fixturePlan, getLayout: fixturePlan, signal: lifecycle.signal });
-    mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal, preview: view.lightPreview });
+    mountLighting(view, el('editor-lighting'), { signal: lifecycle.signal, preview: view.lightPreview, choices: street ? ['day', 'night'] : undefined });
     mountGameView(view, el('editor-view-menu'), { signal: lifecycle.signal });
     buildGhosts = createBuildGhosts(view);
     if (new URLSearchParams(location.search).get('test') === '1') hooks.buildGhosts = buildGhosts;
@@ -1179,7 +1193,7 @@ export async function boot() {
         draw?.cancel(); await polling.refreshState(); await loadSheets();
         if (options?.modelRecord) await refreshModels(); else await renderScene();
       } });
-    houses = mountHouses({ history, signal: lifecycle.signal, dialogs, createMenu: createContextMenu, onClose: syncBuildButton,
+    houses = street ? null : mountHouses({ history, signal: lifecycle.signal, dialogs, createMenu: createContextMenu, onClose: syncBuildButton,
       canLoad: () => canEdit() && !active(currentBuild),
       async capture() {
         view.render();
@@ -1197,7 +1211,7 @@ export async function boot() {
         loadVisibility(result.houseId, snapshot.plan);
       },
     });
-    tools = createSceneTools({ dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
+    tools = createSceneTools({ houseOnly: !!street, dock, view, visibility, isPickable, openHouseMaterials, getPlan: () => timeline?.preview() || shownPlan(),
       onGestureEnd: gestureEnded,
       onSettle() {
         // Read the model inside the lane: a queued correction may replace it
@@ -1212,7 +1226,7 @@ export async function boot() {
       padHits: (x, y) => terrain?.padHits?.(x, y) || [], fixtureHits: (x, y) => devices?.fixtureHits?.(x, y) || [],
       library: slotLibrary, onDrawFeature: kind => terrain?.startDrawing(kind),
       edit, op: applyOp, applyBatch, panel, canEdit, signal: lifecycle.signal, onInteract, api, addDormer: () => roofTools?.addDormer() });
-    library = createLibrary({ dock, dialogs, createMenu: createContextMenu, view, kit, getPlan: () => timeline?.preview() || shownPlan(), tools,
+    library = createLibrary({ houseOnly: !!street, dock, dialogs, createMenu: createContextMenu, view, kit, getPlan: () => timeline?.preview() || shownPlan(), tools,
       op: applyOp, canEdit, signal: lifecycle.signal, onInteract, history, refreshModels });
     library.materialMenu = (...args) => slotLibrary.materialMenu?.(...args);
     // Adding objects/devices still targets the wall or floor beneath a model.
@@ -1233,20 +1247,20 @@ export async function boot() {
       getPlan: shownPlan, tools, panel, canEdit, signal: lifecycle.signal, op: applyOp, flags, pauses,
       onClose: () => steps.close() });
     lot = createLotTools({ dock, view, getPlan: () => timeline?.preview() || shownPlan(), getSheets: () => sheets,
-      getSelection: tools.selection, select: tools.select, pauses, signal: lifecycle.signal,
-      canEdit: () => canEdit() && (!active(currentBuild) || !!pauses.lotPlacement()),
+      getSelection: tools.selection, select: tools.select, pauses, signal: lifecycle.signal, houseOnly: !!street,
+      canEdit: () => !street && canEdit() && (!active(currentBuild) || !!pauses.lotPlacement()),
       op: operations => history.perform(async () => { for (const operation of operations) await applyOpNow(operation, { settle: false }); }),
       // The lot card frees itself once the place rows are fresh; the scene
       // rebuild (seconds for a refitted house) follows on the poll's tick.
       reload: async () => { await loadSheets(); polling.pollNow(true).catch(report); } });
     devices = createDevicePlacement({ dock, view, tools, library:placementLibrary, getPlan: () => timeline?.preview() || shownPlan(),
-      op: applyOp, canEdit, signal: lifecycle.signal,
+      op: applyOp, canEdit: () => !street && canEdit(), signal: lifecycle.signal,
       prepare() { onInteract(); roofTools.cancel(); draw.cancel(); } });
     el('rail-add-effect').addEventListener('click', () => {
       if (canEdit()) devices.addEffect().catch(report);
     }, {signal: lifecycle.signal});
     terrain = createTerrainTools({ dock, view, tools, library, getPlan: () => timeline?.preview() || shownPlan(),
-      op: applyOp, canEdit, signal: lifecycle.signal,
+      op: applyOp, canEdit: () => !street && canEdit(), signal: lifecycle.signal,
       getKit: () => kit,
       prepare() { onInteract(); devices.cancel(); roofTools.cancel(); draw.cancel(); lot.cancel(); } });
     view.live = { draw: devices.draw, stop: devices.stop };
@@ -1302,6 +1316,16 @@ export async function boot() {
     // its own daylight sky, with the same renderer and lighting.
     view.scene.background?.set?.('#171e27');
     await polling.resume();
+    if (street) await api.mountStreetActions({ street, signal: lifecycle.signal,
+      blocked: () => !hooks.ready || !canEdit() || queue.pending() || history?.pending?.() || answersPending || optimistic || gestureActive() || checkPointers.size || !!draw?.active?.() || !!roofTools?.active?.(),
+      busy: value => { menuBusy = value; syncBuildButton(); },
+      state: () => ({ plan: shownPlan(), round: currentRound(), view }),
+      clear: () => {
+        cancelEditCheck(); history.clear(); queue = createEditQueue(queueOptions);
+        visibilityLoaded = false; tools?.clipboard?.clear(); tools?.select(null); draw?.cancel();
+      },
+      reload: async () => { await polling.refreshState(); await renderScene(); history.sync(); },
+    });
     try {
       const session = await request('session', 'POST');
       if (session.cleaned) {

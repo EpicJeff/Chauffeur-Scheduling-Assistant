@@ -1,8 +1,8 @@
 const KEY = 'chf.editor.lighting';
-const choices = ['day', 'night', 'now', 'live'];
+const defaultChoices = ['day', 'night', 'now', 'live'];
 
 // Device-only viewport preference; it never changes the household's settings.
-export function mountLighting(view, host, { storage, signal, preview } = {}) {
+export function mountLighting(view, host, { storage, signal, preview, choices = defaultChoices } = {}) {
   let choice = 'day';
   try {
     storage ??= globalThis.localStorage;
