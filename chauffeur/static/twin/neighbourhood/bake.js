@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { buildTwin, PICK_LAYER } from '../twin_generator.js';
+import { buildTwin, buildTwinSteps, PICK_LAYER } from '../twin_generator.js';
 import { disposeObject } from '../twin_library.js';
 import { endKind } from '../twin_roof.js';
 
@@ -240,12 +240,28 @@ export function disposeBuiltTwin(twin) {
 
 // Source is LOD A. The caller owns it through this idempotent boundary.
 // Each synchronous build/extraction is measured for task 14's scheduling work.
-export async function bakeType(plan, kit, tier, {signal,beforeExtract=async()=>{}}={}) {
+export async function bakeType(plan, kit, tier, {signal,pause,beforeExtract=async()=>{}}={}) {
   cancelled(signal);
   let twin,source;
   const stats={build_ms:0,extract_ms:0,dispose_ms:0,simplify_ms:0,triangles:{source:{},A:{}}};
   try {
-    let start=now();twin=buildTwin(plan,kit,tier,{viewing:true,exteriorBake:true});stats.build_ms=now()-start;
+    let start=now();
+    if(pause){
+      const steps=buildTwinSteps(plan,kit,tier,{viewing:true,exteriorBake:true});
+      let step,label='start',active=0,last=now();stats.build_step_ms=0;
+      try{
+        do{
+          cancelled(signal);
+          const began=now();step=steps.next();const elapsed=now()-began;active+=elapsed;
+          if(elapsed>stats.build_step_ms){stats.build_step_ms=elapsed;stats.build_step=String(label);}
+          label=step.value;
+          // The generator owns unfinished resources until it returns a twin;
+          // return() below also releases them on an aborted pause.
+          if(!step.done&&now()-last>=25){await pause();cancelled(signal);last=now();}
+        }while(!step.done);
+        twin=step.value;stats.build_ms=active;
+      }finally{steps.return();}
+    }else{twin=buildTwin(plan,kit,tier,{viewing:true,exteriorBake:true});stats.build_ms=now()-start;}
     await twin.ready;await beforeExtract();cancelled(signal);
     start=now();source=extractExterior(twin,plan,tier);stats.extract_ms=now()-start;
     cancelled(signal);

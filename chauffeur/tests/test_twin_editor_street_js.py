@@ -132,7 +132,7 @@ def boot_driver(ordinary=False):
  assert.ok(!storageWrites.includes('chauffeur.editor.visibility.house'));
  assert.ok(storageWrites.some(key=>key==='chauffeur.editor.visibility.street:cape_cod_a'));
  assert.equal(globalThis.lookQueueOptions,undefined);assert.equal(globalThis.houseOptions,undefined);
- assert.equal(document.getElementById('editor-house-name').textContent,'Cape Cod A, street house');
+ assert.equal(document.getElementById('editor-house-name').textContent,'Cape Cod A');
  const hooks=window.__twinEditor;
  const editGate=deferred();holdResponse=editGate;
  const editing=hooks.op({op:'resize_opening',building:'b',id:'door',width:4});
@@ -186,6 +186,9 @@ def test_scene():
         for line in source.splitlines())
     source += r"""
 await tools.refreshLink(true);
+assert.equal(typeof view.render,'function','the real viewer can make a save picture');
+assert.ok(view.renderer3.domElement,'the real viewer exposes the picture source');
+assert.ok(view.materialManifest,'the real viewer exposes the material manifest');
 assert.equal(view.neighbourhood,null);assert.equal(view.neighbourhoodEnabled,false);
 await view.setNeighbourhoodEnabled(true);assert.equal(view.neighbourhood,null);
 assert.ok(sceneRequests.every(url=>!/(weather-state|neighbourhood|ha\/link|bakes|looks)/.test(url)),sceneRequests.join('\n'));
@@ -203,6 +206,146 @@ abort.abort();view.dispose();console.log('  ok real scene has no neighbourhood, 
     code, output = run_node(source, {'root': ROOT.as_posix(), 'flat': plan, 'kit': kit, 'allowed': allowlist()}, timeout=90)
     print(output)
     assert code == 0
+
+
+SAVE_DRIVER = r"""
+try {
+ const {openStreetHouse,mountStreetActions}=await import(file('static/twin/editor/street_house.js'));
+ const {saveStreetHouse}=await import(file('static/twin/editor/street_save.js'));
+ const {decodeLight}=await import(file('static/twin/neighbourhood/light.js'));
+ const template=structuredClone(config.template),opened=structuredClone(template.plan),plan=structuredClone(opened);
+ // Unknown catalogue metadata and an absent optional list must never leak into PUT.
+ template.label='Catalogue name';delete template.optional;
+ document.body.dataset.streetHouse=template.id;document.body.dataset.streetHouseName='Cape Cod A';
+ location.href='http://example.test/api/hassio_ingress/TEST/house/street/cape_cod_a/house/editor/';window.chfBase='../../';
+ // Match the actual slash-aware base script rather than inventing a URL root.
+ (new Function('location','window',config.baseScript))(new URL(location.href),window);
+ window.twinManifest=structuredClone(config.kit.manifest);
+ const prefix='http://example.test/api/hassio_ingress/TEST/',workspace=prefix+'house/street/cape_cod_a/';
+ let round=3,copy=false,putStatus=200,failPath='',putCount=0,putBody,from='original',onRead=()=>{},onPut=()=>{};
+ const response=(status,data)=>({ok:status===200,status,text:async()=>JSON.stringify(data)});
+ const calls=[];
+ window.fetch=globalThis.fetch=async(url,init={})=>{
+  url=String(url);calls.push([url,init]);if(init.signal?.aborted)throw Object.assign(Error('aborted'),{name:'AbortError'});
+  if(url.endsWith(failPath)&&failPath)throw Error('offline');
+  if(url===prefix+'api/house/street-houses/cape_cod_a/open')return response(200,{opened,template,round,from});
+  if(url===prefix+'api/house/street-houses')return response(200,[{id:template.id,edited:copy}]);
+  if(url.endsWith('/neighbourhood/templates/cape_cod_a.json'))return response(200,config.template);
+  if(url===workspace+'api/house/twin/kit/modern_farmhouse')return response(200,config.kit);
+  if(url===workspace+'api/house/twin/materials/manifest')return response(200,{entries:{'household-test':{kind:'material',household:true,params:{},maps:{}}}});
+  if(url===workspace+'api/house/editor/state'){onRead();return response(200,{current_round:round});}
+  if(url===prefix+'api/house/street-houses/cape_cod_a'&&init.method==='PUT'){
+   putCount++;putBody=JSON.parse(init.body);onPut();return response(putStatus,putStatus===200?{id:template.id,rev:'new'}:{detail:'stale or refused'});
+  }
+  throw Error('unexpected request '+url);
+ };
+ const street=await openStreetHouse(),startTemplate=street.template,startOpened=street.opened;
+ assert.deepEqual(street.template,template);assert.equal(street.from,'original');
+ const stages=[];street.progress=text=>stages.push(text);street.currentRound=()=>round;
+ // The DOM rig records drawing but has no PNG encoder; give only canvases
+ // the browser's standard encoder boundary, leaving the save code real.
+ const create=document.createElement.bind(document);
+ document.createElement=tag=>{const node=create(tag);if(tag==='canvas')node.toDataURL=type=>{
+  assert.equal(type,'image/png');assert.equal(node.width,240);assert.equal(node.height,160);
+  return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ3sAAAAASUVORK5CYII=';
+ };return node;};
+ const canvas=document.createElement('canvas');let pictures=0;
+ const view={render(){pictures++;},renderer3:{domElement:canvas}};
+ const pristine=JSON.stringify(plan);
+ const nothing=await saveStreetHouse({street,plan,round,view});
+ assert.equal(nothing.message,'Nothing has changed yet.');assert.equal(putCount,0);
+ street.from='work';
+ assert.equal((await saveStreetHouse({street,plan,round,view})).message,'Nothing has changed yet.');
+ assert.equal(putCount,0,'a resumed original remains a no-op');street.from='original';
+ copy=true;
+ const result=await saveStreetHouse({street,plan,round,view});
+ assert.ok(result.message.startsWith('Saved to the street'));assert.equal(putCount,1);
+ assert.deepEqual(putBody.template.optional,[]);assert.ok(Object.keys(putBody.template).every(k=>config.headers.includes(k)));
+ assert.ok(putBody.thumbnail.startsWith('data:image/png;base64,'));assert.equal(pictures,1);
+ assert.equal(decodeLight(Uint8Array.from(atob(putBody.light),c=>c.charCodeAt(0))).id,template.id);
+ assert.equal(JSON.stringify(plan),pristine,'saving does not mutate working edits');
+ plan.site={items:[]};
+ plan.buildings[0].materials.door.color='#123456';
+ const noted=await saveStreetHouse({street,plan,round,view});
+ assert.ok(noted.message.includes('The site was left out.'));assert.equal(putCount,2);
+ assert.equal(putBody.template.plan.buildings[0].materials.door.color,'#123456','the real edit bridge keeps the changed finish');
+ assert.strictEqual(street.template,startTemplate);assert.strictEqual(street.opened,startOpened,'second save keeps the starting pair');
+ for(const stage of ['Preparing the house…','Loading materials…','Building the house…','Encoding the light house…','Taking a picture…','Saving to the street…'])assert.ok(stages.includes(stage),stage);
+
+ // Keep the real street transport and encoder for failure paths; only replace
+ // expensive pure stages. Verify every stub's exports against the real module.
+ globalThis.saveMode='ok';globalThis.duringBuild=()=>{};
+ const builderStub=`export async function buildLightHouse(t,k,o){
+  globalThis.builderKit=k;await o.pause();globalThis.duringBuild();
+  if(globalThis.saveMode==='build')throw Error('bad geometry');
+  let n=globalThis.saveMode==='large'?60000:3;
+  if(globalThis.saveMode==='vertices')n=65536;
+  const m={slot:{slot:'cladding',id:'test'},position:Array(n*3).fill(0),normal:Array(n*3).fill(0),uv:Array(n*2).fill(0),index:Array.from({length:n*3},(_,i)=>i%n),ranges:[]};
+  if(globalThis.saveMode==='range')m.position[0]=70;
+  return {id:t.id,hash:o.hash,meshes:[m]};
+ }`;
+ const editStub=`export function templateFromEdit(base,opened,plan){if(globalThis.saveMode==='template')throw Error('Repair the wall and save again.');return {template:{...base,plan},notes:['Other buildings were left out.']};}`;
+ const stubs=new Map([['../neighbourhood/light_builder.js',builderStub],['../neighbourhood/template_edit.js',editStub]]);
+ for(const [path,source]of stubs){
+  const actual=await import(new URL(path,file('static/twin/editor/street_save.js')));
+  const stub=await import('data:text/javascript,'+encodeURIComponent(source));
+  assert.deepEqual(Object.keys(stub),Object.keys(actual),'stub matches real exports: '+path);
+ }
+ registerHooks({resolve(spec,ctx,next){if(ctx.parentURL.includes('street_save.js?failures')&&stubs.has(spec))return {url:'data:text/javascript,'+encodeURIComponent(stubs.get(spec)),shortCircuit:true};return next(spec,ctx);}});
+ const {saveStreetHouse:save}=await import(file('static/twin/editor/street_save.js')+'?failures');
+ const edited=structuredClone(plan);edited.buildings[0].name='Changed';
+ const invoke=()=>save({street,plan:edited,round:3,view});
+ for(const [mode,words]of [['template',/Repair the wall/],['build',/build.*light house|make.*light house/i],['range',/too large|range|smaller/i],['vertices',/too.*complex|simplify/i],['large',/1 MB/]]){
+  saveMode=mode;const before=putCount;await assert.rejects(invoke(),words);assert.equal(putCount,before,mode+' refused before PUT');
+ }
+ saveMode='ok';
+ assert.ok(Object.values(builderKit.manifest).every(row=>Object.keys(row.files).length===0));
+ assert.ok(builderKit.manifest['household-test'],'fresh household materials are present');
+ for(const path of ['/kit/modern_farmhouse','/materials/manifest','/editor/state']){
+  failPath=path;const before=putCount;await assert.rejects(invoke(),/again|edits|connect/i);assert.equal(putCount,before);
+ }
+ failPath='';duringBuild=()=>round=4;let before=putCount;
+ await assert.rejects(invoke(),/The house changed while it was being saved\. Save again\./);assert.equal(putCount,before);
+ round=3;duringBuild=()=>{};putStatus=409;
+ await assert.rejects(invoke(),/The house changed while it was being saved\. Save again\./);
+ putStatus=500;await assert.rejects(invoke(),/again|edits/i);putStatus=200;
+ for(const [status,words]of [[401,/Home Assistant sidebar/],[403,/as a parent/],[413,/Simplify/],[400,/Fix the house/]]){
+  putStatus=status;await assert.rejects(invoke(),words);
+ }
+ putStatus=200;failPath='/api/house/street-houses/cape_cod_a';
+ await assert.rejects(invoke(),/connection.*again/);failPath='';
+ view.render=()=>{throw Error('capture failed');};before=putCount;
+ await assert.rejects(invoke(),/picture.*again|picture.*edits/i);assert.equal(putCount,before);view.render=()=>{};
+ const controller=new AbortController();street.signal=controller.signal;
+ duringBuild=()=>controller.abort();before=putCount;await assert.rejects(invoke(),{name:'AbortError'});assert.equal(putCount,before);
+ delete street.signal;duringBuild=()=>{};
+ const lastMoment=new AbortController();street.signal=lastMoment.signal;
+ street.progress=text=>{if(text==='Saving to the street…')lastMoment.abort();};before=putCount;
+ await assert.rejects(invoke(),{name:'AbortError'});assert.equal(putCount,before,'leaving immediately before PUT stores nothing');
+ delete street.signal;
+ for(const id of ['street-save','street-back','street-reset','street-status']){const n=document.createElement('button');n.id=id;document.body.append(n);}
+ const lifecycle=new AbortController();let release;const gate=new Promise(r=>release=r);
+ window.showGlobalAlert=()=>{};
+ const actions=mountStreetActions({street,signal:lifecycle.signal,blocked:()=>false,busy:()=>{},state:()=>({plan:edited,round:3,view}),reload:async()=>{},clear(){},
+  save:async()=>{await gate;return {message:'Saved to the street. Other buildings were left out.'};}});
+ const saving=actions.save();await wait(0);
+ const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave);assert.equal(leave.defaultPrevented,true);
+ release();await saving;assert.ok(document.getElementById('street-status').textContent.includes('Other buildings were left out.'));
+ const leaveAfter=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leaveAfter);assert.equal(leaveAfter.defaultPrevented,false);
+ lifecycle.abort();
+ console.log('  ok real save pipeline, headers, bytes, notes, repeat save, every failure and leaving guard');process.exit(0);
+}catch(e){console.error(e.stack);process.exit(1);}
+"""
+
+
+def test_save(base_script):
+    from twin_neighbourhood_template_gate import template_kit
+    tree = ast.parse((ROOT / 'services/twin_street_houses.py').read_text(encoding='utf-8'))
+    headers = next(ast.literal_eval(node.value) for node in tree.body
+                   if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'HEADERS' for t in node.targets))
+    template = json.loads((ROOT / 'static/twin/neighbourhood/templates/cape_cod_a.json').read_text(encoding='utf-8'))
+    result = run(SAVE_DRIVER, dict(baseScript=base_script, template=template, kit=template_kit(), headers=sorted(headers)), timeout=180)
+    assert result == 0
 
 
 def test_server_page():
@@ -236,11 +379,12 @@ if __name__ == '__main__':
     test_page()
     test_server_page()
     base_script = re.search(r'window.chfBase = location.pathname[^;]+;', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))[0]
+    test_save(base_script)
     result = run(DRIVER, {'baseScript': base_script})
     if result: raise SystemExit(result)
     ids = sorted(set(re.findall(r'\bid="([^"{}]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))))
     ids += ['rail-' + name for name in 'move rotate scale select undo redo copy paste library add-effect'.split()]
-    stubs = STUBS + '\nexport const startFinishedLightBake=()=>{};'
+    stubs = STUBS
     stubs = stubs.replace('export const createBakeQueue=()=>({', 'export const createBakeQueue=()=>{startCounts.bake++;return ({').replace('setRound(){},dispose(){}});', 'setRound(){},dispose(){}});};')
     stubs = stubs.replace('export const createStatusChip=()=>({update(){}});', 'export const createStatusChip=()=>{startCounts.status++;return {update(){}};};')
     stubs = stubs.replace('globalThis.lookQueueOptions=options,', 'startCounts.look++,globalThis.lookQueueOptions=options,')

@@ -673,7 +673,7 @@ export async function boot() {
     syncSaveState();
     syncChip();
     if (street) {
-      el('editor-house-name').textContent = `${street.name}, street house`;
+      el('editor-house-name').textContent = street.name;
       history?.sync(); return;
     }
     steps.render(stepState());

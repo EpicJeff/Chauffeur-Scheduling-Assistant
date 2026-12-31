@@ -53,6 +53,7 @@ export const createLookQueue=options=>(globalThis.lookQueueOptions=options,{
 });
 export const rememberBedPlantNote=()=>{};
 export const startEditorBake=()=>{};
+export const startFinishedLightBake=()=>{};
 export const createSteps=()=>({render(){},open(){},close(){},activate(){}});
 export const createChecks=()=>({sync(){},dismiss(){}});
 export const mountHouses=options=>(globalThis.houseOptions=options,{sync(){}});
@@ -144,6 +145,11 @@ try {
  globalThis.historyTestClipboard=createClipboard({getPlan:()=>({buildings:[],site:{planting:[{id:'reset-plant',at:[20,20]}]}})});
  assert.ok(config.stubs.includes('CARDS_URL'),'stub module patch exists');
  const stubs='data:text/javascript,'+encodeURIComponent(config.stubs.replace('CARDS_URL',file('static/twin/editor/cards.js')));
+ const realBakeQueue=await import(file('static/twin/editor/bake_queue.js')),stubBakeQueue=await import(stubs);
+ for(const key of ['createBakeQueue','startEditorBake','startFinishedLightBake']){
+  assert.equal(typeof realBakeQueue[key],'function','real bake queue export '+key);
+  assert.equal(typeof stubBakeQueue[key],'function','stub matches real bake queue export '+key);
+ }
  registerHooks({resolve(spec,ctx,next){
   if(ctx.parentURL===file('static/twin/editor/editor.js')&&!['./api.js','./history.js','./lighting.js','./edit_queue.js','./local_ops.js','./icons.js','./dock.js','./dialog.js','./context_menu.js','./house_materials.js','./visibility.js','./device_placement.js','../bed_plants.js','../scene_parity.js','./scene_search_target.js'].includes(spec))return {url:stubs,shortCircuit:true};
   return next(spec,ctx);

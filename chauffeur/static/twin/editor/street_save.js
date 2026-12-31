@@ -1,4 +1,94 @@
-// Task 73 supplies the copy and light-file writer at this boundary.
-export async function saveStreetHouse({ street, plan, round, view }) {
-  throw new Error('Saving is not ready yet.');
+import {templateFromEdit} from '../neighbourhood/template_edit.js';
+import {buildLightHouse} from '../neighbourhood/light_builder.js';
+import {encodeLight} from '../neighbourhood/light.js';
+
+// Keep in step with twin_street_houses.HEADERS. Display metadata is never part
+// of a saved template, including the unedited return from the bridge.
+const HEADERS = new Set(['version','id','class','elastic','max_stretch','frontage_ft',
+  'depth_ft','fixed_axes','optional','source','accent_finishes','plan','stretch',
+  'street_slab','fit_outline','derived_openings_skipped']);
+const header = template => ({...Object.fromEntries(Object.entries(template).filter(([key]) => HEADERS.has(key))), optional:[]});
+const same = (a,b) => {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b,key) && same(a[key],b[key]));
+};
+const stale = 'The house changed while it was being saved. Save again.';
+const pause = () => new Promise(resolve => setTimeout(resolve,0));
+function base64(bytes) {
+  const chunks=[];
+  for (let i=0;i<bytes.length;i+=8192) chunks.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
+  return btoa(chunks.join(''));
+}
+
+export async function saveStreetHouse({street,plan,round,view}) {
+  const signal=street.signal;
+  const check=() => {
+    if (signal?.aborted) throw Object.assign(new Error('Saving was cancelled. Your edits are still here.'),{name:'AbortError'});
+  };
+  const progress=async text => {check();street.progress?.(text);await pause();check();};
+  const checkRound=() => {check();if (street.currentRound && street.currentRound() !== round) throw new Error(stale);};
+  let stage='prepare';
+  try {
+    await progress('Preparing the house…');
+    // The pair belongs to the beginning of this workspace. Saving must not
+    // replace either member, or bridge-only records leak on the second save.
+    const {template:converted,notes}=templateFromEdit(street.template,street.opened,structuredClone(plan));
+    const template=header(converted);
+    if (same(header(street.template),template) && !await street.hasCopy(signal)) {
+      // Resumed work can have begun at a copy which has since been removed.
+      const original=street.from==='original' ? street.template : await street.loadOriginal(signal);
+      checkRound();
+      if (same(header(original),template)) return {saved:false,notes:[],message:'Nothing has changed yet.'};
+    }
+    if (new TextEncoder().encode(JSON.stringify(template)).length>2*1024*1024)
+      throw new Error('This house exceeds 2 MB. Simplify the house and save again.');
+    stage='materials';await progress('Loading materials…');
+    const kit=await street.loadKit(signal);
+    // Same kit/manifest as offline, without pictures. Household material
+    // parameters stay present; their separate map table is omitted too.
+    kit.manifest=Object.fromEntries(Object.entries({...window.twinManifest,...view.materialManifest,...kit.manifest})
+      .map(([id,row]) => [id,{...row,files:{},...(row.household?{maps:{}}:{})}]));
+    stage='build';
+    const light=await buildLightHouse(template,kit,{hash:`editor:${street.id}:${round}`,signal,pause,
+      onProgress:text=>{check();street.progress?.(text);}});
+    stage='encode';await progress('Encoding the light house…');
+    let bytes;
+    try {bytes=encodeLight(light);}
+    catch {throw new Error('This house is too large or too complex for the street. Simplify the house and save again.');}
+    if (bytes.length>1024*1024) throw new Error('The light house exceeds 1 MB. Simplify the house and save again.');
+    stage='picture';await progress('Taking a picture…');
+    view.render();
+    const canvas=document.createElement('canvas');canvas.width=240;canvas.height=160;
+    canvas.getContext('2d').drawImage(view.renderer3.domElement,0,0,240,160);
+    const thumbnail=canvas.toDataURL('image/png');
+    if (!thumbnail.startsWith('data:image/png;base64,') || thumbnail.length>256*1024*4/3+26)
+      throw new Error('Could not take a small enough picture.');
+    stage='round';await progress('Checking for changes…');
+    checkRound();
+    if (await street.readRound(signal) !== round) throw new Error(stale);
+    const body={round,template,light:base64(bytes),thumbnail};
+    stage='store';await progress('Saving to the street…');
+    checkRound();
+    const saved=await street.saveCopy(body,signal);
+    check();
+    return {saved:true,rev:saved.rev,notes,message:'Saved to the street'+(notes.length?'. '+notes.join(' '):'')};
+  } catch (error) {
+    if (signal?.aborted || error.name==='AbortError') throw Object.assign(new Error('Saving was cancelled. Your edits are still here.'),{name:'AbortError'});
+    if (error.message===stale || (stage==='store' && error.status===409)) throw new Error(stale);
+    if (error.status===401 || error.status===403)
+      throw new Error('Open Chauffeur from the Home Assistant sidebar as a parent, then come back and save again. Your edits are still here.');
+    if (stage==='store' && error.status===413)
+      throw new Error('Home Assistant could not accept this large house. Simplify the house and save again. Your edits are still here.');
+    if (stage==='store' && error.status===400)
+      throw new Error(error.message+' Fix the house and save again. Your edits are still here.');
+    console.warn('Street house save stopped at '+stage+':',error);
+    const actions={materials:'Could not load the materials. Check the connection and save again.',
+      build:'Could not build the light house. Try saving again; if it still fails, simplify the house.',
+      picture:'Could not take the picture. Try saving again.',
+      round:'Could not check for changes. Check the connection and save again.',
+      store:'Could not save to the street. Check the connection and save again.'};
+    throw new Error((actions[stage] || error.message || 'Could not prepare the house. Save again.')+' Your edits are still here.');
+  }
 }

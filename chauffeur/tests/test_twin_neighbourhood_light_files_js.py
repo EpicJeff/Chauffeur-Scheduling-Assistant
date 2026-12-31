@@ -1,10 +1,71 @@
 """Offline light files: fast freshness check, then four geometry shards."""
 import json
 import sys
+import tempfile
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from twin_neighbourhood_template_gate import DRIVER_SETUP, HORIZONTAL_RAYS, template_kit, run_shards
 ROOT = Path(__file__).resolve().parents[1]
+BROWSER_DRIVER = DRIVER_SETUP + r"""
+const fs=await import('node:fs');
+const {encodeLight}=await import(file('static/twin/neighbourhood/light.js'));
+const browser=await import(file('static/twin/neighbourhood/light_builder.js'));
+const tool=await import(file('tools/neighbourhood_light_builder.mjs'));
+assert.deepEqual(Object.keys(browser),['buildLightHouse']);
+for(const template of input.templates){
+ const progress=[],gaps=[],byStage={};let last=performance.now(),pauses=0,stage='start';
+ const built=await browser.buildLightHouse(template,input.kit,{hash:tool.lightHash(template),
+  pause:async()=>{const now=performance.now(),gap=now-last;gaps.push(gap);byStage[stage]=Math.max(byStage[stage]||0,gap);pauses++;await new Promise(r=>setTimeout(r,0));last=performance.now();},
+  onProgress:value=>{stage=value;progress.push(value);}});
+ const bytes=encodeLight(built),path=input.output+'/'+template.id+'.bin';fs.writeFileSync(path,bytes);
+ assert.deepEqual(fs.readFileSync(path),fs.readFileSync(input.root+'/static/twin/neighbourhood/light/'+template.id+'.bin'));
+ assert.ok(pauses>10,'yields inside the build');assert.ok(progress.includes('Checking wall coverage…'));
+ const times=s=>Object.fromEntries(Object.entries(s).filter(([k])=>k.endsWith('_ms')||k==='build_step'));
+ console.log('BROWSER_BUILD '+JSON.stringify({id:template.id,bytes:bytes.length,pauses,maxGap:Math.max(...gaps),byStage,
+  stats:{full:times(built.stats.full),solid:times(built.stats.solid),roof_ms:built.stats.roof_ms,atomic_ms:built.stats.atomic_ms}}));
+}
+// All cancellation points use the real reducer. Track the temporary coverage
+// geometries as well as the two bake sources through a small, real bake fixture.
+const owned=new Set(),freed=new Set();globalThis.lightOwned=owned;globalThis.lightFreed=freed;
+const stub=`import * as THREE from 'three';export async function bakeType(plan,kit,tier,options){
+ options.signal?.throwIfAborted();await options.beforeExtract();
+ const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute([-1,0,0,1,0,0,1,2,0,-1,2,0],3));
+ g.setAttribute('normal',new THREE.Float32BufferAttribute([0,0,1,0,0,1,0,0,1,0,0,1],3));g.setAttribute('uv',new THREE.Float32BufferAttribute([0,0,1,0,1,1,0,1],2));g.setIndex([0,1,2,0,2,3]);
+ g.userData={slot:{slot:'cladding',id:'test'},partRanges:[{kind:'wall_skin',start:0,count:6}]};
+ globalThis.lightOwned.add(g);g.addEventListener('dispose',()=>globalThis.lightFreed.add(g));
+ return {source:{test:g},stats:{},dispose(){g.dispose();}};
+}`;
+registerHooks({resolve(spec,ctx,next){if(spec==='./bake.js'&&ctx.parentURL.includes('light_builder.js?cancel'))return {url:'data:text/javascript,'+encodeURIComponent(stub),shortCircuit:true};return next(spec,ctx);}});
+const cancellable=await import(file('static/twin/neighbourhood/light_builder.js')+'?cancel');
+const setIndex=THREE.BufferGeometry.prototype.setIndex;
+THREE.BufferGeometry.prototype.setIndex=function(...args){owned.add(this);this.addEventListener('dispose',()=>freed.add(this));return setIndex.apply(this,args);};
+try{
+ for(const stop of ['Building the house…','Building closed walls…','Joining wall faces…','Checking wall coverage…','Finishing the light house…']){
+  owned.clear();freed.clear();const controller=new AbortController();let stage;
+  await assert.rejects(cancellable.buildLightHouse(input.templates[0],input.kit,{hash:'test',signal:controller.signal,
+   onProgress:value=>stage=value,pause:async()=>{if(stage===stop)controller.abort();}}),{name:'AbortError'});
+  assert.deepEqual([...owned].filter(g=>!freed.has(g)),[],stop+' frees all geometries');
+ }
+ // Abort inside the coverage loop, after its temporary geometries exist.
+ owned.clear();freed.clear();const controller=new AbortController();let coverage=false;
+ await assert.rejects(cancellable.buildLightHouse(input.templates[0],input.kit,{hash:'test',signal:controller.signal,
+  onProgress:value=>coverage=value==='Checking wall coverage…',pause:async()=>{if(coverage&&owned.size>2)controller.abort();}}),{name:'AbortError'});
+ assert.deepEqual([...owned].filter(g=>!freed.has(g)),[],'coverage cancellation frees temporary geometries');
+}finally{THREE.BufferGeometry.prototype.setIndex=setIndex;}
+console.log('browser builder bytes, pauses and cancellation ok');
+"""
+
+
+def test_browser_builder():
+    from twin_editor_dom import run_node
+    templates = [json.loads((ROOT / f'static/twin/neighbourhood/templates/{ident}.json').read_text(encoding='utf-8'))
+                 for ident in ('cape_cod_a', 'modern_box_a', 'suburban_1990s_a')]
+    with tempfile.TemporaryDirectory(prefix='street-light-bytes-') as scratch:
+        code, output = run_node(BROWSER_DRIVER, dict(root=ROOT.as_posix(), output=Path(scratch).as_posix(),
+                                                   templates=templates, kit=template_kit()), timeout=300)
+        print(output)
+        assert code == 0
+
 DRIVER = DRIVER_SETUP + HORIZONTAL_RAYS + r"""
 const {decodeLight,encodeLight}=await import(file('static/twin/neighbourhood/light.js'));
 const {lightHash,buildLightHouse}=await import(file('tools/neighbourhood_light_builder.mjs'));
@@ -165,4 +226,5 @@ def test_files(fast=False, all_rays=False):
     print('All 42 light houses:', sum(totals), 'triangles within unchanged shared budget 40969; new houses each <= 2000')
 
 if __name__=='__main__':
+    test_browser_builder()
     test_files('--fast' in sys.argv, '--all-rays' in sys.argv)

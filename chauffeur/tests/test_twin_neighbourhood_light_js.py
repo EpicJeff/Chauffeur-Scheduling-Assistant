@@ -83,6 +83,18 @@ await test('loading checks the id and retries nothing it was handed',async()=>{
   await assert.rejects(L.loadLight('demo_b',async()=>bytes),/holds demo_a/);
   await assert.rejects(L.loadLight('../x',async()=>bytes),/Invalid/);
 });
+await test('the browser builder imports without a Node hash and stops before allocating',async()=>{
+  registerHooks({resolve(spec,ctx,next){
+    if(spec==='node:crypto'&&ctx.parentURL.includes('light_builder.js'))throw Error('Node crypto in browser builder');
+    return next(spec,ctx);
+  }});
+  const builder=await import(file('static/twin/neighbourhood/light_builder.js'));
+  assert.deepEqual(Object.keys(builder),['buildLightHouse']);
+  const abort=new AbortController();abort.abort();let progress=0,pauses=0;
+  await assert.rejects(builder.buildLightHouse({}, {}, {hash:'caller-header',signal:abort.signal,
+    pause:async()=>pauses++,onProgress:()=>progress++}),{name:'AbortError'});
+  assert.equal(progress,0);assert.equal(pauses,0);
+});
 console.log(failed?failed+' FAILED':'light houses ok');process.exitCode=failed?1:0;
 """
 
