@@ -62,19 +62,31 @@ export function createTimeline({ getState, render, onPreview, log, signal, canSc
   async function now() {
     ++version; preview = null; selected = null; loading = false; justReturned = false; onPreview(false); await render(); sync();
   }
+  // Only a street house's state carries a generation. A different one belongs to
+  // the house another tab opened since, and must not replace the one shown here.
+  async function readState() {
+    const own = getState().generation;
+    let state;
+    try { state = await request('state'); }
+    catch (error) { if (own != null && error.status === 409) error.reset = true; throw error; }
+    if (own != null && state.generation !== own)
+      throw Object.assign(new Error('This street house was reset. Open it again.'), { status: 409, reset: true });
+    Object.assign(getState(), state);
+  }
   async function missing() {
-    const state = await request('state'); Object.assign(getState(), state);
+    try { await readState(); }
+    catch (error) { if (!error.reset) throw error; await now(); report(error); return; }
     await now(); window.showGlobalAlert('That step is no longer kept.');
   }
   signal.addEventListener('abort', () => { ++version; }, { once: true });
   el('time-now').addEventListener('click', () => now().catch(report), { signal });
   el('time-return').addEventListener('click', async () => {
     if (busy || loading || active(currentBuild) || selected === null || selected === (getState().current_round ?? rounds().findLast(r => !r.stale)?.id)) return;
-    const round = selected;
+    const round = selected, generation = getState().generation;
     busy = true; sync();
     try {
-      await request('revert', 'POST', { round }, 'twin');
-      const state = await request('state'); Object.assign(getState(), state);
+      await request('revert', 'POST', { round, ...(generation != null ? { generation } : {}) }, 'twin');
+      await readState();
       log?.(`Returned to the house at step ${round}.`);
       await now(); justReturned = true;
     } catch (error) { if (error.status === 404) await missing(); else report(error); }

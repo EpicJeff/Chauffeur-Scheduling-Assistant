@@ -1129,9 +1129,10 @@ def revert(round_id: int, generation=None) -> int:
     """Copy a historical plan into a new current round and return its int id."""
     from services.twin_street_houses import workspace, workspace_ready, RESET_MESSAGE
     with _LOCK:
-        expected = _state()['generation'] if generation is None else generation
+        # The household may leave it out; a street workspace must say which house it means.
+        expected = generation if generation is not None or workspace.get() else _state()['generation']
     with LIFECYCLE, _LOCK:
-        if workspace.get() and not workspace_ready(workspace.get()):
+        if workspace.get() and (expected is None or not workspace_ready(workspace.get())):
             raise StaleGeneration(RESET_MESSAGE)
         row = _state()
         if expected != row['generation']:

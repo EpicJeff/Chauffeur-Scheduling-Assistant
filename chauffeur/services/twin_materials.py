@@ -694,7 +694,7 @@ def uses(material_id) -> dict:
                 history = True
                 break
     if not history and not twin_street_houses.workspace.get():
-        for doc in twin_street_houses.documents():
+        for doc in twin_street_houses.documents([material_id]):
             if _labels(doc, material_id):
                 history = True
                 break

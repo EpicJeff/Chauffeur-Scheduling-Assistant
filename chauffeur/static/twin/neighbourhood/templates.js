@@ -364,6 +364,9 @@ export function stretchPlan(plan, stretch, delta, translation = null) {
     'hinge','swing','lites','split','panels','window_type','door_style','grille','grille_rows','grille_cols','thickness_ft','fascia','gable_beam','gable_ends',
     'underside','wall_attachments','setting','open','eave','brackets','part','text','piece',
     // Sizes, looks and heights the house editor writes on the same records.
+    // wall_along_offset (a roof corner's distance along its wall) is not measured
+    // again after a stretch. Harmless today: only the server's model code and the
+    // editor read it, the street never draws from it, and a saved copy is only moved.
     'shape','treads','height_in','surround_ft','band_in','firebox','mantel','hearth','placement','model','fire',
     'plate_offset','floor_reference_ft','step_down_ft','wall_along_offset','wall_material','ceiling_material',
     'unit_widths','unit_types','transom','glass','depth_ft','clip']);

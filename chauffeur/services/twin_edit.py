@@ -1077,7 +1077,8 @@ def save(edit, actor_id, reason='', generation=None):
     with twin_store.LIFECYCLE, twin_store._LOCK:
         from services import twin_model, twin_model_bridge, twin_model_ops
         from services.twin_street_houses import workspace, workspace_ready, RESET_MESSAGE
-        if workspace.get() and not workspace_ready(workspace.get()):
+        # A workspace edit must say which house it was made for.
+        if workspace.get() and (generation is None or not workspace_ready(workspace.get())):
             raise twin_store.StaleGeneration(RESET_MESSAGE)
         if generation is not None:
             if type(generation) is not int:

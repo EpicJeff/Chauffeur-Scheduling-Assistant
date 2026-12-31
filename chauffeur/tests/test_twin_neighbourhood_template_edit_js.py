@@ -146,7 +146,7 @@ def main():
                     assert (normalized, notes) == (t['plan'], []), (case['label'], notes)
                     row = street.open_work(t['id'])
                     light = (street.ASSETS / 'light' / (t['id'] + '.bin')).read_bytes()
-                    street.save_copy(t['id'], dict(round=row['round'], template=t,
+                    street.save_copy(t['id'], dict(round=row['round'], generation=row['generation'], template=t,
                         light=base64.b64encode(light).decode(), thumbnail=None))
                     reopened = street.open_work(t['id'], 'copy')
                     assert reopened['template'] == t

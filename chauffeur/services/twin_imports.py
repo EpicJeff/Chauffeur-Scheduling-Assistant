@@ -570,7 +570,8 @@ def delete(asset_id):
             if twin_objects.placements(saved.get('model'), asset_id):
                 _archive(asset_id)
                 return
-        for doc in twin_street_houses.documents():
+        from services.twin_model_records import canonical_asset_id
+        for doc in twin_street_houses.documents({asset_id, canonical_asset_id(asset_id)}):
             if twin_objects.placements(doc, asset_id):
                 _archive(asset_id)
                 return

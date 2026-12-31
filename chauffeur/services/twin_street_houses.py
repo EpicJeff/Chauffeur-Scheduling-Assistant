@@ -11,6 +11,7 @@ import re
 import shutil
 import struct
 import tempfile
+import time
 import uuid
 from functools import lru_cache
 
@@ -21,6 +22,9 @@ _work_root = ContextVar('street_house_work_root', default=None)
 RESET_MESSAGE = 'This street house was reset. Open it again.'
 ASSETS = Path(__file__).resolve().parents[1] / 'static/twin/neighbourhood'
 log = logging.getLogger(__name__)
+# What reading a missing or damaged file raises. Any other OSError means the file
+# could not be read just now: it must surface, because a retry may well succeed.
+DAMAGED = (FileNotFoundError, ValueError, LookupError, TypeError, AttributeError)
 HEADERS = {'version', 'id', 'class', 'elastic', 'max_stretch', 'frontage_ft',
            'depth_ft', 'fixed_axes', 'optional', 'source', 'accent_finishes', 'plan',
            'stretch', 'street_slab', 'fit_outline', 'derived_openings_skipped'}
@@ -53,14 +57,15 @@ def _read_meta():
     try:
         data = _json(_meta_path())
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError, TypeError):
+    except DAMAGED:
         return {}
 
 
 def _work_counters(ident):
     gen, high = 0, 0
+    folder = root(ident) / 'work'
     try:
-        state = _json(root(ident) / 'work/state.json')
+        state = _json(folder / 'state.json')
         if isinstance(state, dict):
             if type(state.get('generation')) is int:
                 gen = max(gen, state['generation'])
@@ -71,8 +76,12 @@ def _work_counters(ident):
             for item in state.get('rounds', []):
                 if isinstance(item, dict) and type(item.get('id')) is int:
                     high = max(high, item['id'])
-    except (OSError, ValueError, TypeError):
+    except DAMAGED:
         pass
+    # The round files still say how far a workspace got when its state does not.
+    for path in (folder / 'rounds').glob('*.json'):
+        if re.fullmatch(r'[0-9]{1,15}', path.stem):
+            high = max(high, int(path.stem))
     return gen, high
 
 
@@ -82,7 +91,9 @@ def _next_counters(ident):
     saved_gen = entry['generation'] if type(entry.get('generation')) is int else 0
     saved_round = entry['last_round'] if type(entry.get('last_round')) is int else 0
     work_gen, work_round = _work_counters(ident)
-    return max(saved_gen, work_gen) + 1, max(saved_round, work_round)
+    # The clock keeps generations rising even when meta.json was damaged and the
+    # workspace is gone. Milliseconds, so two opens in one second still differ.
+    return max(saved_gen, work_gen, int(time.time() * 1000)) + 1, max(saved_round, work_round)
 
 
 def _record_counters(ident, gen, last_round):
@@ -94,58 +105,106 @@ def _record_counters(ident, gen, last_round):
     store.atomic_json(_meta_path(), meta)
 
 
-def workspace_ready(ident):
-    try:
-        folder = root(ident) / 'work'
-    except ValueError:
-        return False
+def _usable(ident):
+    """False for a missing or damaged workspace; a failed read is raised."""
+    folder = root(ident) / 'work'
     try:
         state = _json(folder / 'state.json')
-        if not isinstance(state, dict):
+        current, rounds = state.get('current'), state.get('rounds')
+        if type(state.get('generation', 0)) is not int or type(current) is not int:
             return False
-        current = state.get('current')
-        rounds = state.get('rounds')
-        if type(current) is not int or not isinstance(rounds, list):
+        if not isinstance(rounds, list) or not all(isinstance(r, dict) and type(r.get('id')) is int for r in rounds):
             return False
-        if not any(isinstance(r, dict) and r.get('id') == current for r in rounds):
+        if not any(r['id'] == current for r in rounds):
             return False
-        if not (folder / 'rounds' / f'{current}.json').is_file():
-            return False
+        (folder / 'rounds' / f'{current}.json').stat()
         if not isinstance(_json(folder / 'opened.json'), dict):
             return False
-        if not isinstance(_json(folder / 'baseline.json'), dict):
-            return False
-        if (folder / 'base.json').exists() and not isinstance(_json(folder / 'base.json'), dict):
-            return False
-        return True
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return isinstance(base_template(ident), dict)
+    except DAMAGED:
         return False
 
 
-def documents():
-    """Yield every saved street copy plan and street workspace round document."""
+def workspace_ready(ident):
+    try:
+        root(ident)
+    except ValueError:
+        return False
+    return _usable(ident)
+
+
+def _baseline(ident):
+    """What the unsaved-changes marker compares with, or None when it is missing or damaged."""
+    try:
+        value = _json(root(ident) / 'work/baseline.json')
+        return value if isinstance(value, dict) else None
+    except DAMAGED:
+        return None
+
+
+def _has_edits(ident):
+    folder = root(ident) / 'work'
+    return (folder / 'state.json').exists() or any((folder / 'rounds').glob('*.json'))
+
+
+def _sweep(ident):
+    """Remove what a stopped open or save left behind; never the workspaces or the pointer."""
+    folder = root(ident)
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return
+    try:
+        pointer = _pointer(ident) or {}
+        keep = {pointer.get('rev'), pointer.get('previous_rev')}
+    except (OSError, *DAMAGED):
+        keep = None  # Nobody knows which copy is current, so every copy stays.
+    for path in entries:
+        try:
+            if path.name.startswith('.work-') and path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            elif path.name.startswith('tmp') and path.is_file():
+                path.unlink()
+            elif keep is not None and re.fullmatch(r'[a-f0-9]{64}\.(json|bin)', path.name) and path.stem not in keep:
+                path.unlink()
+        except OSError:
+            log.warning('Could not remove a street house leftover: %s/%s', ident, path.name)
+
+
+def documents(ids=()):
+    """Yield every saved street copy plan and street workspace round document.
+
+    With ids, files whose text holds none of them are skipped without parsing:
+    there can be 50 rounds for each of 42 plans.
+    """
+    needles = [value.encode('utf-8') for value in ids]
+
+    def mentioned(content):
+        return not needles or any(needle in content for needle in needles)
+
     for ident in sorted(builtins()):
         folder = root(ident)
         if not folder.is_dir():
             continue
         try:
-            copy = _copy(ident)
-            if copy and isinstance(copy.get('template'), dict):
-                plan = copy['template'].get('plan')
+            pointer = _pointer(ident)
+            if pointer and mentioned((folder / (pointer['rev'] + '.json')).read_bytes()):
+                plan = _copy(ident)['template'].get('plan')
                 if isinstance(plan, dict):
                     yield plan
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, *DAMAGED):
             log.warning('Could not inspect street house copy: %s', ident)
-        rounds_dir = folder / 'work/rounds'
-        if rounds_dir.is_dir():
-            for path in sorted(rounds_dir.glob('*.json')):
+        # A workspace that was set aside may still be recovered, with its materials.
+        for work in ('work', 'work-damaged'):
+            for path in sorted((folder / work / 'rounds').glob('*.json')):
                 if path.name.endswith('.state.json'):
                     continue
                 try:
-                    doc = _json(path)
+                    content = path.read_bytes()
+                    doc = json.loads(content) if mentioned(content) else None
                     if isinstance(doc, dict):
                         yield doc
-                except (OSError, ValueError, TypeError):
+                except (OSError, ValueError):
                     log.warning('Could not inspect street house round %s/%s', ident, path.name)
 
 
@@ -250,17 +309,20 @@ def list_plans():
             except (OSError, ValueError, KeyError, TypeError):
                 log.warning('Damaged street house pointer: %s', ident)
                 pointer = None
-            working = False
-            if workspace_ready(ident):
-                token = workspace.set(ident)
-                try:
-                    baseline = _json(root(ident) / 'work/baseline.json')
-                    working = store.current() != baseline
-                except (OSError, ValueError, KeyError, TypeError):
-                    log.warning('Damaged street house workspace: %s', ident)
-                    working = False
-                finally:
-                    workspace.reset(token)
+            token = workspace.set(ident)
+            try:
+                working = False
+                if workspace_ready(ident):
+                    baseline = _baseline(ident)
+                    working = store.current() != baseline or baseline is None
+            except DAMAGED:
+                log.warning('Damaged street house workspace: %s', ident)
+            except OSError:
+                # Not readable just now: say unsaved rather than hide a person's edits.
+                log.warning('Could not read street house workspace: %s', ident)
+                working = True
+            finally:
+                workspace.reset(token)
             result.append({**{k: template[k] for k in ('id', 'frontage_ft', 'depth_ft')},
                            'name': plan_name(ident),
                            **({'thumbnail': pointer.get('thumbnail')} if pointer else {}),
@@ -271,6 +333,7 @@ def list_plans():
 
 def open_work(ident, source='work'):
     folder = root(ident) / 'work'
+    aside = root(ident) / 'work-damaged'
     if source not in ('work', 'copy', 'original'):
         raise ValueError('Choose work, copy or original.')
     with store.LIFECYCLE, store._LOCK:
@@ -284,17 +347,23 @@ def open_work(ident, source='work'):
                     gen = store.generation()
                     if store.current() is None:
                         raise ValueError('Empty street house workspace.')
+                    if _baseline(ident) is None:
+                        # Only the unsaved-changes marker is lost. The plan as it was
+                        # opened errs towards showing the edits as unsaved.
+                        store.atomic_json(folder / 'baseline.json', opened)
+                    _sweep(ident)
                     return {'id': ident, 'round': current_round, 'generation': gen,
                             'opened': opened, 'template': template, 'from': 'work'}
-                except (OSError, ValueError, KeyError, TypeError):
+                except DAMAGED:
                     log.warning('Damaged street house workspace %s; rebuilding', ident)
+            # Nobody asked to drop these edits, so a damaged workspace is set aside.
+            keep = source == 'work' and _has_edits(ident)
             saved = None
             if source != 'original':
                 try:
                     saved = _copy(ident)
-                except (OSError, ValueError, KeyError, TypeError):
+                except DAMAGED:
                     log.warning('Damaged street house copy %s; falling back to original', ident)
-                    saved = None
             template = saved['template'] if saved else _json(builtins()[ident])
             plan, _ = twin_plan.normalize(template['plan'])
             model, _ = twin_model_bridge.assemble(plan)
@@ -320,7 +389,12 @@ def open_work(ident, source='work'):
             next_gen, last_round = _next_counters(ident)
             folder.parent.mkdir(parents=True, exist_ok=True)
             stage = Path(tempfile.mkdtemp(prefix='.work-', dir=folder.parent))
-            old = None
+            old, moved = None, []
+
+            def move(source_path, target):
+                os.rename(source_path, target)
+                moved.append((source_path, target))
+
             try:
                 stage_token = _work_root.set(stage)
                 try:
@@ -333,17 +407,28 @@ def open_work(ident, source='work'):
                     store.atomic_json(stage / 'baseline.json', opened)
                 finally:
                     _work_root.reset(stage_token)
+                # Before the swap: a counter that ran ahead is harmless, one left behind is not.
+                _record_counters(ident, next_gen, row['current'])
                 if folder.exists():
-                    old = folder.parent / f'.work-old-{uuid.uuid4().hex}'
-                    os.rename(folder, old)
+                    retired = folder.parent / f'.work-old-{uuid.uuid4().hex}'
+                    if not keep:
+                        move(folder, retired)
+                        old = retired
+                    else:
+                        if aside.exists():
+                            move(aside, retired)
+                            old = retired
+                        move(folder, aside)
                 os.rename(stage, folder)
                 stage = None
             except Exception:
-                if old is not None and old.exists() and not folder.exists():
+                for source_path, target in reversed(moved):
                     try:
-                        os.rename(old, folder)
+                        os.rename(target, source_path)
                     except OSError:
-                        pass
+                        log.warning('Could not put street house folder back: %s', target)
+                        break
+                old = None
                 raise
             finally:
                 if stage is not None and stage.exists():
@@ -351,7 +436,9 @@ def open_work(ident, source='work'):
                 if old is not None and old.exists():
                     shutil.rmtree(old, ignore_errors=True)
                 store._invalidate_reads()
-            _record_counters(ident, next_gen, row['current'])
+            if source == 'original' and aside.exists():
+                shutil.rmtree(aside, ignore_errors=True)
+            _sweep(ident)
             return {'id': ident, 'round': row['current'], 'generation': row['generation'],
                     'opened': opened, 'template': template, 'from': 'copy' if saved else 'original'}
         finally:
@@ -377,11 +464,11 @@ def save_copy(ident, body):
         try:
             if not workspace_ready(ident):
                 raise store.StaleGeneration(RESET_MESSAGE)
-            if 'generation' in body and body['generation'] is not None:
-                if type(body['generation']) is not int:
-                    raise ValueError('Invalid street house generation.')
-                if body['generation'] != store.generation():
-                    raise store.StaleGeneration(RESET_MESSAGE)
+            generation = body.get('generation')
+            if generation is not None and type(generation) is not int:
+                raise ValueError('Invalid street house generation.')
+            if generation is None or generation != store.generation():
+                raise store.StaleGeneration(RESET_MESSAGE)
             if type(body.get('round')) is not int or body['round'] != store.current_id():
                 raise store.StaleRound('The street house has changed. Read it again before saving.')
             template = deepcopy(body.get('template'))
@@ -412,7 +499,7 @@ def save_copy(ident, body):
             rev = hashlib.sha256(data + light).hexdigest()
             try:
                 previous = _pointer(ident)
-            except (OSError, ValueError, KeyError, TypeError):
+            except DAMAGED:
                 previous = None
             previous_rev = (previous['rev'] if previous and previous['rev'] != rev
                             else previous.get('previous_rev') if previous else None)
@@ -430,11 +517,9 @@ def save_copy(ident, body):
                 store.atomic_json(folder / 'work/baseline.json', store.current())
                 if previous and previous['rev'] != rev:
                     (folder / (previous['rev'] + '.json')).unlink(missing_ok=True)
-                    older = previous.get('previous_rev')
-                    if older and older not in (rev, previous['rev']):
-                        (folder / (older + '.bin')).unlink(missing_ok=True)
             except OSError:
                 log.warning('Could not clean up street house %s', ident)
+            _sweep(ident)
         finally:
             workspace.reset(token)
     store.notify_change()

@@ -138,7 +138,7 @@ class Editor:
             return
         self.changed = False
         try:
-            self.store.revert(self.start)
+            self.store.revert(self.start, generation=self.store.generation())
         except KeyError:  # Only the newest rounds are kept.
             self.start = self.street.open_work(self.row['id'], 'original')['round']
 
@@ -150,7 +150,7 @@ class Editor:
             op['ops'] = [dict(building=body['id'], **o) for o in op['ops']]
         else:
             op.setdefault('building', body['id'])
-        twin_edit.save(op, 'test')
+        twin_edit.save(op, 'test', generation=self.store.generation())
         self.changed = True
 
     def plan(self):

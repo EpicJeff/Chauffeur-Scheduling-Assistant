@@ -8244,6 +8244,10 @@ def _street_call(operation, *args):
         return operation(*args)
     except (twin_store.StaleRound, twin_store.StaleGeneration) as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    except OSError as exc:
+        logger.exception('Street house files could not be read or written')
+        raise HTTPException(status_code=503,
+                            detail='The street house files could not be used just now. Try again.') from exc
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

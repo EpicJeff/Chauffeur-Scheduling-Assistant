@@ -75,21 +75,45 @@ def allowed(method, template):
     return (method, template) in WRITES
 
 
+def _resolve(path):
+    """Resolve dot segments as a browser does; None when the path climbs out of its start."""
+    segments = path.replace('\\', '/').split('/')[1:]
+    result = []
+    for index, segment in enumerate(segments):
+        name = re.sub('%2e', '.', segment, flags=re.IGNORECASE)
+        if name not in ('.', '..'):
+            result.append(segment)
+            continue
+        if name == '..':
+            if not result:
+                return None
+            result.pop()
+        if index == len(segments) - 1:
+            result.append('')
+    return '/' + '/'.join(result)
+
+
 def _scope_location(location, root, ident, host):
     parts = urlsplit(location)
     prefix = f'/house/street/{ident}'
+    editor = f'{root}{prefix}/house/editor'
     if parts.netloc and host and parts.netloc.lower() != host.lower():
-        return f'{root}{prefix}/house/editor'
+        return editor
     path = parts.path or '/'
     if root and (path == root or path.startswith(root + '/')):
-        rel = path[len(root):] or '/'
-    else:
-        rel = path
-    if rel != prefix and not rel.startswith(prefix + '/'):
-        if not rel.startswith('/'):
-            rel = '/' + rel
-        return urlunsplit((parts.scheme, parts.netloc, root + prefix + rel, parts.query, parts.fragment))
-    return location
+        path = path[len(root):] or '/'
+    if not path.startswith('/'):
+        path = '/' + path
+    if path == prefix:
+        return location
+    inside = path.startswith(prefix + '/')
+    inner = _resolve(path[len(prefix):] if inside else path)
+    if inner is None:
+        return editor
+    # An address that only reaches the prefix once resolved is already scoped.
+    if not inside and (inner == prefix or inner.startswith(prefix + '/')):
+        inner = inner[len(prefix):]
+    return urlunsplit((parts.scheme, parts.netloc, root + prefix + inner, parts.query, parts.fragment))
 
 
 class StreetScopeMiddleware:

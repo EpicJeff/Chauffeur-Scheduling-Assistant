@@ -1,4 +1,6 @@
 """Street workspaces use isolated files, including through ASGI thread pools."""
+import builtins
+import contextlib
 import os
 import sys
 import tempfile
@@ -134,11 +136,12 @@ def test_http():
             for step in range(2):
                 wall = original['opened']['buildings'][0]['walls'][0]
                 response = c.client.post(prefix + '/api/house/editor/op', headers=c.mum,
-                    json={'op': {'op': 'set', 'piece': wall['id'],
+                    json={'generation': original['generation'],
+                          'op': {'op': 'set', 'piece': wall['id'],
                                  'field': 'thickness', 'value': wall['thickness'] + .1 * (step + 1)}})
                 assert response.status_code == 200, response.text
             undo = c.client.post(prefix + '/api/house/twin/revert', headers=c.mum,
-                                 json={'round': original['round']})
+                                 json={'round': original['round'], 'generation': original['generation']})
             assert undo.status_code == 200, undo.text
             session = c.client.post(prefix + '/api/house/editor/session', headers=c.mum)
             assert session.status_code == 200, session.text
@@ -202,7 +205,7 @@ def test_http():
             assert street.open_work(ident)['template'] == builtin
             template = json.loads(street.builtins()[ident].read_text(encoding='utf-8'))
             light = (street.ASSETS / 'light' / (ident + '.bin')).read_bytes()
-            body = {'round': opened['round'], 'template': template,
+            body = {'round': opened['round'], 'generation': opened['generation'], 'template': template,
                     'light': base64.b64encode(light).decode(), 'thumbnail': None}
             repaired = deepcopy(template)
             repaired['plan']['buildings'][0]['walls'] = 'invalid walls'
@@ -380,7 +383,7 @@ def test_m2_delete_and_incomplete_workspaces():
                 raise AssertionError('expected injected failure')
         assert not (street.root(ident) / 'work').exists(), 'failed open_work must not leave a partial work folder'
 
-        # 3. Incomplete workspace: missing baseline.json or opened.json survives list_plans and falls back to copy, then original.
+        # 3. Incomplete workspace: a missing baseline.json keeps the workspace; a missing opened.json falls back.
         opened = c.client.post(url + '/open', headers=c.mum, json={'from': 'original'}).json()
         template = json.loads(street.builtins()[ident].read_text(encoding='utf-8'))
         template['frontage_ft'] += 1
@@ -391,7 +394,10 @@ def test_m2_delete_and_incomplete_workspaces():
         listed = c.client.get('/api/house/street-houses', headers=c.mum)
         assert listed.status_code == 200, listed.text
         row = next(r for r in listed.json() if r['id'] == ident)
-        assert row['working'] is False and row['edited'] is True
+        assert row['working'] is True and row['edited'] is True, 'without its marker a plan shows as unsaved'
+        resumed = c.client.post(url + '/open', headers=c.mum, json={'from': 'work'})
+        assert resumed.status_code == 200 and resumed.json()['from'] == 'work', resumed.text
+        (street.root(ident) / 'work/opened.json').unlink()
         fallback_copy = c.client.post(url + '/open', headers=c.mum, json={'from': 'work'})
         assert fallback_copy.status_code == 200 and fallback_copy.json()['from'] == 'copy', fallback_copy.text
         # Corrupt copy.json too: list_plans still lists the plan and open_work('work') falls back to original.
@@ -515,7 +521,7 @@ def test_s3_read_normalized_isolated_both_directions():
     store.push_round(deepcopy(foursquare['plan']), 'draft')
     store._invalidate_reads()
     assert not store.current_is_normalized()
-    clean_hh = twin_edit.save(first_wall_op(store.current()), 'test')['model']
+    clean_hh = twin_edit.save(first_wall_op(store.current()), 'test', generation=store.generation())['model']
 
     # Direction 1: street edit sets _READ_NORMALIZED=True, then read household foursquare_a.
     store.storage.patch_settings({'house_twin': None})
@@ -524,14 +530,14 @@ def test_s3_read_normalized_isolated_both_directions():
     street.open_work(other, 'original')
     token = street.workspace.set(other)
     try:
-        twin_edit.save(first_wall_op(store.current()), 'test')
+        twin_edit.save(first_wall_op(store.current()), 'test', generation=store.generation())
         assert store.current_is_normalized()
     finally:
         street.workspace.reset(token)
     # Read household via current_model() (switching _READ_KEY without _invalidate_reads).
     _ = store.current_model()
     assert not store.current_is_normalized(), '_READ_NORMALIZED leaked from street workspace to household'
-    after_street_hh = twin_edit.save(first_wall_op(store.current()), 'test')['model']
+    after_street_hh = twin_edit.save(first_wall_op(store.current()), 'test', generation=store.generation())['model']
     assert after_street_hh == clean_hh, 'household model drifted after street edit'
 
     # Baseline clean street edit on foursquare_a.
@@ -541,7 +547,7 @@ def test_s3_read_normalized_isolated_both_directions():
     token = street.workspace.set('foursquare_a')
     try:
         assert not store.current_is_normalized()
-        clean_ws = twin_edit.save(first_wall_op(store.current()), 'test')['model']
+        clean_ws = twin_edit.save(first_wall_op(store.current()), 'test', generation=store.generation())['model']
     finally:
         street.workspace.reset(token)
 
@@ -549,13 +555,13 @@ def test_s3_read_normalized_isolated_both_directions():
     street.delete('foursquare_a')
     street.open_work('foursquare_a', 'original')
     # Make a household edit so _READ_NORMALIZED becomes True for household.
-    twin_edit.save(first_wall_op(store.current()), 'test')
+    twin_edit.save(first_wall_op(store.current()), 'test', generation=store.generation())
     assert store.current_is_normalized()
     token = street.workspace.set('foursquare_a')
     try:
         _ = store.current_model()
         assert not store.current_is_normalized(), '_READ_NORMALIZED leaked from household to street workspace'
-        after_hh_ws = twin_edit.save(first_wall_op(store.current()), 'test')['model']
+        after_hh_ws = twin_edit.save(first_wall_op(store.current()), 'test', generation=store.generation())['model']
     finally:
         street.workspace.reset(token)
     assert after_hh_ws == clean_ws, 'street workspace model drifted after household edit'
@@ -593,7 +599,7 @@ def test_s4_library_delete_archives_street_copy_and_workspace_uses():
     try:
         bid = store.current()['buildings'][0]['id']
         twin_edit.save({'op': 'set_material', 'building': bid, 'target': {'building': bid, 'role': 'siding'},
-                        'material': {'id': mat_ws['id'], 'color': '#bbbbbb'}}, 'test')
+                        'material': {'id': mat_ws['id'], 'color': '#bbbbbb'}}, 'test', generation=store.generation())
     finally:
         street.workspace.reset(token)
     res = twin_materials.delete(mat_ws['id'], 'test')
@@ -665,6 +671,390 @@ def test_s4_library_delete_archives_street_copy_and_workspace_uses():
     print('ok S4 material, model and plant deletion archives street copy and workspace uses')
 
 
+def plan_id(name='ranch_b'):
+    return name if name in street.builtins() else next(iter(street.builtins()))
+
+
+def in_workspace(ident, work):
+    token = street.workspace.set(ident)
+    try:
+        return work()
+    finally:
+        street.workspace.reset(token)
+
+
+def edit_wall(ident, by=.1):
+    """One real edit in the workspace; returns its round number."""
+    from services import twin_edit
+    def work():
+        wall = store.current()['buildings'][0]['walls'][0]
+        return twin_edit.save({'op': 'set', 'piece': wall['id'], 'field': 'thickness',
+                               'value': wall['thickness'] + by}, 'test', generation=store.generation())['round']
+    return in_workspace(ident, work)
+
+
+def files_under(folder):
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob('*') if p.is_file()}
+
+
+def copy_body(ident, opened, by=1):
+    template = json.loads(street.builtins()[ident].read_text(encoding='utf-8'))
+    template['frontage_ft'] += by
+    light = (street.ASSETS / 'light' / (ident + '.bin')).read_bytes()
+    return {'round': opened['round'], 'generation': opened['generation'], 'template': template,
+            'light': base64.b64encode(light).decode(), 'thumbnail': None}
+
+
+@contextlib.contextmanager
+def failing_reads(name):
+    """Refuse every read of a file with this name, as another program holding it would."""
+    real_text, real_bytes, real_open = Path.read_text, Path.read_bytes, builtins.open
+    def check(path):
+        if isinstance(path, (str, Path)) and Path(path).name == name:
+            raise PermissionError(13, 'The file is in use by another program', str(path))
+    def read_text(self, *args, **kwargs):
+        check(self)
+        return real_text(self, *args, **kwargs)
+    def read_bytes(self, *args, **kwargs):
+        check(self)
+        return real_bytes(self, *args, **kwargs)
+    def opening(path, *args, **kwargs):
+        check(path)
+        return real_open(path, *args, **kwargs)
+    with patch.object(Path, 'read_text', read_text), patch.object(Path, 'read_bytes', read_bytes), \
+            patch.object(builtins, 'open', opening):
+        yield
+
+
+def open_refused(ident, name):
+    with failing_reads(name):
+        try:
+            street.open_work(ident)
+        except PermissionError:
+            return
+    raise AssertionError('open hid a failed read of ' + name)
+
+
+def test_unsaved_edits_are_kept():
+    ident = plan_id()
+    folder = street.root(ident)
+    street.delete(ident)
+
+    # A missing or damaged unsaved-changes marker never costs the workspace.
+    for damage in (None, '{cut off', '[]'):
+        street.open_work(ident, 'original')
+        edited = edit_wall(ident)
+        rounds = files_under(folder / 'work/rounds')
+        marker = folder / 'work/baseline.json'
+        marker.unlink() if damage is None else marker.write_text(damage, encoding='utf-8')
+        assert next(r for r in street.list_plans() if r['id'] == ident)['working'] is True
+        again = street.open_work(ident)
+        assert (again['from'], again['round']) == ('work', edited), again['from']
+        assert files_under(folder / 'work/rounds') == rounds
+        assert street._json(marker) == street.opened_plan(ident)
+        assert next(r for r in street.list_plans() if r['id'] == ident)['working'] is True
+        assert not (folder / 'work-damaged').exists()
+
+    # A file that cannot be read just now is an error, changes nothing, and a retry works.
+    street.save_copy(ident, copy_body(ident, street.open_work(ident)))
+    edited = edit_wall(ident)
+    before = files_under(folder)
+    meta = street._meta_path().read_bytes()
+    for name in ('state.json', 'opened.json', 'baseline.json', 'base.json', f'{edited}.json'):
+        store._invalidate_reads()
+        open_refused(ident, name)
+        with failing_reads(name):
+            assert any(r['id'] == ident for r in street.list_plans()), name
+        assert files_under(folder) == before and street._meta_path().read_bytes() == meta, name
+        again = street.open_work(ident)
+        assert (again['from'], again['round']) == ('work', edited), name
+    # The same holds for the saved copy and the counters while the workspace is rebuilt.
+    aside = folder.parent / 'aside'
+    os.rename(folder / 'work', aside)
+    before = files_under(folder)
+    for name in ('copy.json', street._pointer(ident)['rev'] + '.json', 'meta.json'):
+        open_refused(ident, name)
+        assert files_under(folder) == before and street._meta_path().read_bytes() == meta, name
+    os.rename(aside, folder / 'work')
+    assert street.open_work(ident)['round'] == edited
+
+    # A workspace that really is damaged is set aside before the fallback; the next one replaces it.
+    for damaged in ('opened.json', 'opened.json', 'state.json'):
+        edit_wall(ident)
+        if damaged == 'state.json':
+            (folder / 'work/state.json').unlink()  # the rounds alone are still worth keeping
+        else:
+            (folder / 'work' / damaged).write_text('{cut off', encoding='utf-8')
+        lost = files_under(folder / 'work')
+        assert street.open_work(ident)['from'] == 'copy'
+        assert files_under(folder / 'work-damaged') == lost, damaged
+    # A swap that fails puts both folders back.
+    edit_wall(ident)
+    (folder / 'work/opened.json').write_text('[]', encoding='utf-8')
+    before = files_under(folder)
+    real_rename = os.rename
+    def rename(source, target):
+        source_name = Path(source).name
+        if Path(target).name == 'work' and source_name.startswith('.work-') and not source_name.startswith('.work-old-'):
+            raise PermissionError('in use')
+        return real_rename(source, target)
+    with patch.object(os, 'rename', rename):
+        try:
+            street.open_work(ident)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError('the failed swap was not exercised')
+    assert files_under(folder) == before
+    # Starting again from the original, and Use the original, remove everything.
+    assert street.open_work(ident, 'original')['from'] == 'original'
+    assert not (folder / 'work-damaged').exists()
+    edit_wall(ident)
+    (folder / 'work/opened.json').unlink()
+    street.open_work(ident)
+    assert (folder / 'work-damaged').is_dir()
+    street.delete(ident)
+    assert not folder.exists()
+    print('ok unsaved edits: marker rebuilt, failed reads change nothing, damaged work set aside')
+
+
+def test_failed_read_answers_over_http():
+    from test_twin_ha_routes import Ctx, seed
+    seed()
+    ident = plan_id()
+    url = '/api/house/street-houses/' + ident
+    with Ctx() as c:
+        c.extra['service_local_grace'] = False
+        assert c.client.post(url + '/open', headers=c.mum, json={'from': 'original'}).status_code == 200
+        edited = edit_wall(ident)
+        with failing_reads('opened.json'):
+            answer = c.client.post(url + '/open', headers=c.mum, json={'from': 'work'})
+            assert answer.status_code == 503, (answer.status_code, answer.text)
+            assert 'try again' in answer.json()['detail'].lower() and 'opened.json' not in answer.text
+            assert c.client.get('/api/house/street-houses', headers=c.mum).status_code == 200
+        answer = c.client.post(url + '/open', headers=c.mum, json={'from': 'work'}).json()
+        assert (answer['from'], answer['round']) == ('work', edited)
+        assert c.client.delete(url, headers=c.mum).status_code == 200
+    print('ok a failed read answers with an error and a retry opens the same edits')
+
+
+def test_generation_is_required():
+    from test_twin_ha_routes import Ctx, seed
+    seed()
+    ident = plan_id()
+    url = '/api/house/street-houses/' + ident
+    prefix = '/house/street/' + ident
+    def thicker(wall, by):
+        return {'op': 'set', 'piece': wall['id'], 'field': 'thickness', 'value': wall['thickness'] + by}
+    with Ctx() as c:
+        c.extra['service_local_grace'] = False
+        opened = c.client.post(url + '/open', headers=c.mum, json={'from': 'original'}).json()
+        change = thicker(opened['opened']['buildings'][0]['walls'][0], .2)
+        edited = edit_wall(ident)
+        body = copy_body(ident, {**opened, 'round': edited})
+        body.pop('generation')
+        requests = [('POST', prefix + '/api/house/editor/op', {'op': {**change, 'value': change['value'] + .1}}),
+                    ('POST', prefix + '/api/house/editor/edit', {'edit': change}),
+                    ('POST', prefix + '/api/house/twin/revert', {'round': opened['round']}),
+                    ('PUT', url, body)]
+        before = files_under(street.root(ident))
+        for method, path, sent in requests:
+            for extra in ({}, {'generation': None}, {'generation': opened['generation'] - 1}):
+                answer = c.client.request(method, path, headers=c.mum, json={**sent, **extra})
+                assert answer.status_code == 409, (path, extra, answer.status_code, answer.text)
+                assert street.RESET_MESSAGE in answer.text, answer.text
+        assert files_under(street.root(ident)) == before
+        for method, path, sent in reversed(requests):
+            answer = c.client.request(method, path, headers=c.mum, json={**sent, 'generation': opened['generation']})
+            assert answer.status_code == 200, (path, answer.status_code, answer.text)
+        # The household never needed one.
+        wall = store.current()['buildings'][0]['walls'][0]
+        first = store.current_id()
+        for path, sent in (('editor/op', {'op': thicker(wall, .1)}), ('editor/edit', {'edit': thicker(wall, .2)}),
+                           ('twin/revert', {'round': first})):
+            answer = c.client.post('/api/house/' + path, headers=c.mum, json=sent)
+            assert answer.status_code == 200 and 'generation' not in answer.json(), (path, answer.text)
+        assert c.client.delete(url, headers=c.mum).status_code == 200
+    print('ok a workspace write without its generation is refused; the household is unchanged')
+
+
+def test_counters_survive_damaged_meta():
+    from services import twin_edit
+    ident, other = plan_id(), plan_id('bungalow_a')
+    for damage in ('{cut off', '[]', 'null', json.dumps({ident: 3})):
+        street.open_work(other, 'original')
+        tab_a = street.open_work(ident, 'original')
+        round_a = edit_wall(ident)
+        street.delete(ident)
+        street._meta_path().write_text(damage, encoding='utf-8')
+        tab_b = street.open_work(ident)
+        assert tab_b['generation'] > tab_a['generation'], (tab_a['generation'], tab_b['generation'])
+        assert tab_b['generation'] < 2 ** 53, 'a browser keeps it exactly'
+        round_b = edit_wall(ident)
+        # Even where the round numbers meet again, the old tab is refused.
+        before = files_under(street.root(ident))
+        wall = tab_a['opened']['buildings'][0]['walls'][0]
+        change = {'op': 'set', 'piece': wall['id'], 'field': 'thickness', 'value': wall['thickness'] + .3}
+        stale = tab_a['generation']
+        for work in (lambda: street.save_copy(ident, copy_body(ident, {**tab_a, 'round': round_b})),
+                     lambda: street.save_copy(ident, copy_body(ident, {**tab_a, 'round': round_a})),
+                     lambda: in_workspace(ident, lambda: twin_edit.save(change, 'test', generation=stale)),
+                     lambda: in_workspace(ident, lambda: store.revert(tab_b['round'], generation=stale))):
+            try:
+                work()
+            except store.StaleGeneration:
+                pass
+            else:
+                raise AssertionError('an old tab wrote into the new workspace')
+        assert files_under(street.root(ident)) == before
+        # A plan whose entry was lost keeps counting from its own workspace.
+        kept = in_workspace(other, lambda: (store.generation(), store.current_id()))
+        again = street.open_work(other, 'original')
+        assert again['generation'] > kept[0] and again['round'] > kept[1]
+        # With the state unreadable too, the round files still say how far it got.
+        last = edit_wall(ident)
+        street._meta_path().write_text(damage, encoding='utf-8')
+        (street.root(ident) / 'work/state.json').write_text('{cut off', encoding='utf-8')
+        assert street.open_work(ident)['round'] > last
+        street.delete(ident)
+        street.delete(other)
+    print('ok counters survive a damaged meta.json')
+
+
+def test_valid_json_that_is_not_an_object():
+    ident = plan_id()
+    folder = street.root(ident)
+    for text in ('[]', 'null', '3', '"text"'):
+        for name in ('state', 'round', 'rounds list'):
+            street.open_work(ident, 'original')
+            edited = edit_wall(ident)
+            state_file = folder / 'work/state.json'
+            if name == 'rounds list':
+                state = street._json(state_file)
+                state['rounds'].insert(0, json.loads(text))
+                state_file.write_text(json.dumps(state), encoding='utf-8')
+            else:
+                target = state_file if name == 'state' else folder / f'work/rounds/{edited}.json'
+                target.write_text(text, encoding='utf-8')
+            store._invalidate_reads()
+            lost = files_under(folder / 'work')
+            assert any(r['id'] == ident for r in street.list_plans()), (name, text)
+            opened = street.open_work(ident)
+            assert opened['from'] == 'original' and opened['round'] > edited, (name, text)
+            assert files_under(folder / 'work-damaged') == lost
+            street.delete(ident)
+    print('ok state and round files that are not objects are handled as damaged')
+
+
+def test_library_delete_is_quick_with_many_rounds():
+    import time
+    from services import twin_materials, twin_imports, twin_objects
+    ids = list(street.builtins())[:14]
+    for ident in ids:
+        street.open_work(ident, 'original')
+        rounds = street.root(ident) / 'work/rounds'
+        content = next(p for p in rounds.glob('*.json') if not p.name.endswith('.state.json')).read_bytes()
+        for number in range(1000, 1050):
+            (rounds / f'{number}.json').write_bytes(content)
+    material = twin_materials.create({'name': 'Never used'}, 'test')
+    gltf = json.dumps({'asset': {'version': '2.0'}, 'nodes': [{'mesh': 0}],
+        'meshes': [{'primitives': [{'attributes': {'POSITION': 0}}]}], 'accessors': [{'count': 3}]}).encode()
+    asset = twin_imports.create({'scene.gltf': gltf}, 'Never used', 'plant')
+    # Windows checks a new file for viruses when it is first read, which would
+    # drown the search in the timing below: read them all once beforehand.
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(Path.read_bytes, [p for i in ids for p in (street.root(i) / 'work/rounds').glob('*.json')]))
+    # Counted, not only timed: an id nobody uses parses no street file at all.
+    with patch.object(json, 'loads', wraps=json.loads) as loads:
+        started = time.perf_counter()
+        assert not list(street.documents([material['id']]))
+        assert not list(street.documents([asset['id']]))
+        spent = time.perf_counter() - started
+        assert loads.call_count == 0, loads.call_count
+    started = time.perf_counter()
+    assert twin_materials.delete(material['id'], 'test') == {'archived': False}
+    middle = time.perf_counter()
+    twin_imports.delete(asset['id'])
+    ended = time.perf_counter()
+    assert not (twin_imports.root() / asset['id']).exists()
+    print(f'  {50 * len(ids)} rounds: two searches {spent:.2f} s, '
+          f'material delete {middle - started:.2f} s, model delete {ended - middle:.2f} s')
+
+    # A model written with its source prefix still counts as used, as does one only a set-aside workspace holds.
+    used = twin_imports.create({'scene.gltf': gltf}, 'Prefixed shrub', 'plant')
+    path = street.root(ids[0]) / 'work/rounds/1000.json'
+    doc = json.loads(path.read_text(encoding='utf-8'))
+    doc.setdefault('site', {}).setdefault('planting', []).append(
+        {'id': 'p', 'kind': 'shrub', 'asset': 'polyhaven:' + used['id'], 'at': [1, 1]})
+    path.write_text(json.dumps(doc), encoding='utf-8')
+    assert twin_objects.placements(doc, used['id'])
+    (street.root(ids[0]) / 'work/opened.json').unlink()
+    street.open_work(ids[0])
+    assert (street.root(ids[0]) / 'work-damaged/rounds/1000.json').is_file()
+    twin_imports.delete(used['id'])
+    assert twin_imports.get(used['id'])['archived'] is True
+    for ident in ids:
+        street.delete(ident)
+    print('ok deleting a Library entry searches the text before parsing')
+
+
+def test_leftovers_are_swept():
+    ident = plan_id()
+    folder = street.root(ident)
+    street.delete(ident)
+    opened = street.open_work(ident, 'original')
+    first = street.save_copy(ident, copy_body(ident, opened, 1))['rev']
+    second = street.save_copy(ident, copy_body(ident, opened, 2))['rev']
+    strays = {'a' * 64 + '.json', 'b' * 64 + '.bin'}
+    def litter():
+        for name in ('.work-abc', '.work-old-def', 'work-damaged'):
+            (folder / name / 'rounds').mkdir(parents=True, exist_ok=True)
+            (folder / name / 'state.json').write_text('{}')
+        for name in {'tmpabc', 'tmpabc.tmp'} | strays:
+            (folder / name).write_bytes(b'left over')
+    kept = {'work', 'work-damaged', 'copy.json', second + '.json', second + '.bin', first + '.bin'}
+    litter()
+    work = files_under(folder / 'work')
+    street.open_work(ident)
+    assert {p.name for p in folder.iterdir()} == kept
+    assert files_under(folder / 'work') == work
+    assert street.light_path(ident, first).is_file() and street.light_path(ident, second).is_file()
+    litter()
+    street.save_copy(ident, copy_body(ident, opened, 2))
+    assert {p.name for p in folder.iterdir()} == kept
+    # Without a readable pointer nobody knows which copy is current: leave the copies alone.
+    litter()
+    (folder / 'copy.json').write_text('{cut off', encoding='utf-8')
+    street.open_work(ident)
+    assert {p.name for p in folder.iterdir()} == kept | strays
+    street.delete(ident)
+    print('ok leftovers of a stopped open or save are removed')
+
+
+def test_redirect_dot_segments():
+    from services.twin_street_scope import _scope_location
+    ident = plan_id()
+    prefix = '/house/street/' + ident
+    for root in ('', '/api/ingress/test'):
+        home = root + prefix + '/house/editor'
+        inside = root + prefix + '/api/house/twin'
+        for origin in ('', 'http://testserver'):
+            for given, expected in [
+                    (prefix + '/api/../../../../../api/house/twin', home), (prefix + '/..', home),
+                    (prefix + '/%2e%2E/%2e%2e/api/house/twin', home), (prefix + '/x/..\\..\\y', home),
+                    ('/../api/house/twin', home), (prefix + '/../ranch_other/house/editor', home),
+                    (prefix + '/a/../api/house/twin?x=1', inside + '?x=1'),
+                    (prefix + '/a/./b/', root + prefix + '/a/b/'),
+                    ('/api/x/../house/twin', inside),
+                    (prefix + '/house/editor', home), ('/api/house/twin', inside)]:
+                result = _scope_location(origin + root + given, root, ident, 'testserver')
+                assert result in (expected, origin + expected), (origin + root + given, result, expected)
+        assert _scope_location('../x', root, ident, 'testserver') == home
+        assert _scope_location('x', root, ident, 'testserver') == root + prefix + '/x'
+        assert _scope_location('http://elsewhere/x', root, ident, 'testserver') == home
+    print('ok redirects resolve dot segments and stay inside the prefix')
+
+
 if __name__ == '__main__':
     main()
     test_asgi_stream()
@@ -675,3 +1065,11 @@ if __name__ == '__main__':
     test_s2_trailing_slash_and_s5_revert_during_build()
     test_s3_read_normalized_isolated_both_directions()
     test_s4_library_delete_archives_street_copy_and_workspace_uses()
+    test_unsaved_edits_are_kept()
+    test_failed_read_answers_over_http()
+    test_generation_is_required()
+    test_counters_survive_damaged_meta()
+    test_valid_json_that_is_not_an_object()
+    test_library_delete_is_quick_with_many_rounds()
+    test_leftovers_are_swept()
+    test_redirect_dot_segments()

@@ -88,6 +88,58 @@ try {
 }catch(e){console.error(e.stack);process.exit(1);}
 """
 
+HISTORY_LIST_DRIVER = r"""
+try {
+ const {createTimeline}=await import(file('static/twin/editor/timeline.js'));
+ for(const id of ['editor-history','editor-history-list','editor-progress','editor-step-count','editor-history-note','time-chip','time-actions','time-return','time-now']){
+  const n=document.createElement(id.startsWith('time-')?'button':'div');n.id=id;n.scrollIntoView=()=>{};document.body.append(n);}
+ const reset='This street house was reset. Open it again.',alerts=[];
+ window.showGlobalAlert=text=>alerts.push(text);window.chfBase='/';
+ const settle=async()=>{for(let i=0;i<5;i++)await wait(0);};
+ const rows=[{id:1,kind:'load'},{id:2,kind:'edit'}],mine={name:'mine',buildings:[]},theirs={name:'theirs',buildings:[]};
+ async function visit(generation,answer){
+  alerts.length=0;const calls=[],previews=[],abort=new AbortController();
+  let state={current_round:2,rounds:structuredClone(rows),plan:mine,cost:{total:0},...(generation==null?{}:{generation})};
+  window.fetch=globalThis.fetch=async(url,init)=>{
+   const path=url.split('api/house/')[1],sent=init.body?JSON.parse(init.body):undefined;calls.push({path,sent,raw:init.body});
+   const [status,data]=answer(path);return {ok:status===200,status,text:async()=>JSON.stringify(data)};};
+  const timeline=createTimeline({getState:()=>state,render:async()=>{},onPreview:v=>previews.push(v),signal:abort.signal});
+  timeline.sync();await timeline.scrubTo(0).catch(e=>alerts.push(e.message));await settle();
+  const shown=timeline.preview();
+  if(shown){document.getElementById('time-return').click();await settle();}
+  abort.abort();return {calls,previews,state,shown,timeline};
+ }
+ const round=path=>path.startsWith('twin/rounds/')?[200,{plan:mine}]:null;
+ // An ordinary return names the house it means, and only a street house does.
+ let r=await visit(7,p=>round(p)||(p==='twin/revert'?[200,{round:3}]:[200,{current_round:3,rounds:[...rows,{id:3,kind:'revert'}],plan:mine,generation:7}]));
+ assert.deepEqual(r.calls.find(c=>c.path==='twin/revert').sent,{round:1,generation:7});
+ assert.equal(r.state.current_round,3);assert.deepEqual(alerts,[]);
+ r=await visit(null,p=>round(p)||(p==='twin/revert'?[200,{round:3}]:[200,{current_round:3,rounds:rows,plan:mine}]));
+ assert.equal(r.calls.find(c=>c.path==='twin/revert').raw,'{"round":1}','the household request is unchanged');
+ // The house was reset elsewhere: say so, and never take over the other tab's house.
+ const other=[200,{current_round:9,rounds:[{id:9,kind:'load'}],plan:theirs,generation:8}];
+ r=await visit(7,p=>round(p)||(p==='twin/revert'?[409,{detail:reset}]:other));
+ assert.deepEqual(alerts,[reset]);assert.equal(r.state.plan,mine);assert.equal(r.state.generation,7);
+ r=await visit(7,p=>round(p)||(p==='twin/revert'?[404,{detail:'No such twin round.'}]:other));
+ assert.deepEqual(alerts,[reset]);assert.equal(r.state.plan,mine);
+ // Looking at a step that went with the reset says the same and gives the tools back.
+ for(const state of [other,[409,{detail:reset}]]){
+  r=await visit(7,p=>p==='editor/state'?state:[404,{detail:'No such build or round.'}]);
+  assert.equal(r.shown,null);assert.deepEqual(alerts,[reset]);assert.equal(r.state.plan,mine);assert.equal(r.previews.at(-1),false);
+ }
+ r=await visit(7,()=>[409,{detail:reset}]);
+ assert.deepEqual(alerts,[reset]);assert.equal(r.previews.at(-1),false);
+ // A step that was only pruned keeps its own words.
+ for(const generation of [7,null]){
+  r=await visit(generation,p=>p==='editor/state'?[200,{current_round:2,rounds:[rows[1]],plan:mine,...(generation?{generation}:{})}]:[404,{detail:'No such build or round.'}]);
+  assert.deepEqual(alerts,['That step is no longer kept.']);assert.equal(r.state.rounds.length,1);
+ }
+ assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
+ console.log('  ok history list names the house, says when it was reset, and leaves the household request alone');process.exit(0);
+}catch(e){console.error(e.stack);process.exit(1);}
+"""
+
+
 def boot_driver(ordinary=False):
     # Reuse the established renderer doubles and server fixture, keeping the
     # actual editor, API, edit queue, history, visibility and device scripts.
@@ -396,6 +448,8 @@ if __name__ == '__main__':
     base_script = re.search(r'window.chfBase = location.pathname[^;]+;', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))[0]
     test_save(base_script)
     result = run(DRIVER, {'baseScript': base_script})
+    if result: raise SystemExit(result)
+    result = run(HISTORY_LIST_DRIVER, {})
     if result: raise SystemExit(result)
     ids = sorted(set(re.findall(r'\bid="([^"{}]+)"', (ROOT / 'templates/house_editor.html').read_text(encoding='utf-8'))))
     ids += ['rail-' + name for name in 'move rotate scale select undo redo copy paste library add-effect'.split()]
