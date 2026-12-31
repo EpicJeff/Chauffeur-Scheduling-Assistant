@@ -1,5 +1,6 @@
 import {templateProblems, templateFootprint, outlineClass, outlineContains, translatePlan, stretchPlan, axisLimit, STRETCH_LIMIT} from './templates.js';
 import {planMainFinishes} from './types.js';
+import {outlineFromWalls} from './template_outline.js';
 import {porchStairFootprint} from '../porch_stairs.js';
 import {PORCH_FIREPLACE} from '../porch_fireplaces.js';
 import {roomFireplaceFrame, roomFireplaceError} from '../room_fireplaces.js';
@@ -38,6 +39,7 @@ function merge(base,opened,edited){
 const box=p=>[Math.min(...p.map(v=>v[0])),Math.min(...p.map(v=>v[1])),Math.max(...p.map(v=>v[0])),Math.max(...p.map(v=>v[1]))];
 const area=p=>Math.abs(p.reduce((n,v,i)=>{const q=p[(i+1)%p.length];return n+v[0]*q[1]-v[1]*q[0];},0)/2);
 const outlineError='This outline has too many steps for the street. Simplify the walls and save again.';
+const openError='The outside walls of this house do not close. Join them up and save again.';
 
 // A least-area enclosing rectangle, L, T or U has its shoulders at a
 // footprint coordinate. Try that finite grid in each street-facing frame.
@@ -86,7 +88,15 @@ function follow(path,from,to){
 const get=(v,path)=>path.reduce((v,k)=>v?.[k],v);
 function finishes(template,base,opened,edited){
   const paths=new Map(),add=p=>{if(typeof get(template.plan,p)?.color==='string')paths.set(JSON.stringify(p),p);};
-  for(const p of base.accent_finishes||[]){const q=follow(p,base.plan,template.plan);if(q)add(q);}
+  const walls=template.plan.buildings[0].walls||[],shipped=new Set(base.plan.buildings[0].walls?.map(w=>w.id));
+  for(const p of base.accent_finishes||[]){
+    const q=follow(p,base.plan,template.plan);if(q)add(q);
+    // Every piece of a wall keeps the fixed colours of the whole wall.
+    if(p[2]==='walls'){
+      const mine=family(base.plan.buildings[0].walls[p[3]]?.id);
+      for(const [i,w]of walls.entries())if(mine(w)&&!shipped.has(w.id))add([...p.slice(0,3),i,...p.slice(4)]);
+    }
+  }
   const main=planMainFinishes(base.plan),b=base.plan.buildings[0];
   const defaults={...b.materials,siding:main.wall&&{id:main.wall.id,color:main.wall.accent||b.materials?.siding?.color},roof:main.roof&&{id:main.roof.id,color:main.roof.accent||b.materials?.roof?.color}};
   const identity=v=>v&&[v.id,v.color?.toLowerCase()];
@@ -165,26 +175,33 @@ function clearGaps(zones,blocked){
 function zones(template,base,offset){
   setZones(template,base,offset,false);
   // An old window can stand inside an authored zone and meet a new part there.
-  if(!stretches(template))setZones(template,base,offset,true);
+  if(!stuckAxes(template).length)return;
+  setZones(template,base,offset,true);
+  // What still cannot stretch stays as drawn. Without it the other direction
+  // may be allowed more, so that one is tried again.
+  const held=[];
+  for(let stuck=stuckAxes(template);stuck.length;stuck=stuckAxes(template)){
+    held.push(...stuck);setZones(template,base,offset,true,held);
+  }
 }
-function stretches(template){
-  for(const [k,axis]of ['x','y'].entries())for(const sign of [-1,1]){
+function stuckAxes(template){
+  return ['x','y'].filter((axis,k)=>[-1,1].some(sign=>{
     const delta=[0,0];delta[k]=sign*axisLimit(template,axis)*(k?template.depth_ft:template.frontage_ft);
     if(delta[k])try{
       const b=stretchPlan(template.plan,template,delta).buildings[0];
-      checkOpenings(b);if(b.fireplaces?.some(f=>roomFireplaceError(b,f)))return false;
-    }catch{return false;}
-  }
-  return true;
+      checkOpenings(b);return !!b.fireplaces?.some(f=>roomFireplaceError(b,f));
+    }catch{return true;}
+    return false;
+  }));
 }
-function setZones(template,base,offset,every){
+function setZones(template,base,offset,every,held=[]){
   const foot=box(templateFootprint(template)),now=barriers(template.plan.buildings[0]);
   const old=barriers(base.plan.buildings[0]).map((v,k)=>v.map(r=>r.map(n=>n+offset[k])));
   const limits=[],fixed=[],elastic={};
   for(const [k,axis]of ['x','y'].entries()){
     const size=foot[k+2]-foot[k],lo=foot[k]+1,hi=foot[k+2]-1,limit=base.max_stretch??STRETCH_LIMIT;
     // A direction the plan holds fixed was fixed for a reason; keep it so.
-    if(base.fixed_axes?.includes(axis)){fixed.push(axis);elastic[axis]=[];continue;}
+    if(base.fixed_axes?.includes(axis)||held.includes(axis)){fixed.push(axis);elastic[axis]=[];continue;}
     const authored=(base.elastic?.[axis]||[]).map(r=>r.map(n=>n+offset[k]));
     const fresh=now[k].filter(r=>r[1]-r[0]>EPS&&(every||!old[k].some(v=>v[0]-r[0]<1e-4&&r[1]-v[1]<1e-4)));
     let gaps=clearGaps(authored.map(([a,b])=>[Math.max(a,lo),Math.min(b,hi)]).filter(([a,b])=>b>a+EPS),fresh);
@@ -229,13 +246,16 @@ function prune(b,known){
   while(changed){
     changed=false;
     const ids=recordIds(b);
-    function walk(v){
+    function walk(v,name){
       if(Array.isArray(v))return v.filter(r=>{
         if(!object(r))return true;
+        // Roof edges are counted by their place in the list, so one stays
+        // when the wall under it has gone.
+        if(name==='edges'){if(r.wall&&!ids.walls?.has(r.wall))delete r.wall;return true;}
         const bad=Object.entries(kinds).some(([key,kind])=>typeof r[key]==='string'&&known.some(v=>v[kind]?.has(r[key]))&&!ids[kind]?.has(r[key]));
         if(bad)changed=true;return !bad;
-      }).map(walk);
-      if(object(v))for(const k of Object.keys(v))v[k]=walk(v[k]);
+      }).map(r=>walk(r));
+      if(object(v))for(const k of Object.keys(v))v[k]=walk(v[k],k);
       return v;
     }
     walk(b);
@@ -303,6 +323,8 @@ function streetParts(e,o,notes){
       put(to,from,key);
     }
     for(const key of BOOKKEEPING)put(to,from,key);
+    // Adding a piece and taking it away again leaves an empty list behind.
+    for(const [key,v]of Object.entries(to))if(Array.isArray(v)&&!v.length&&from[key]===undefined)delete to[key];
   }
   for(const key of new Set([...Object.keys(e),...Object.keys(o)]))if(!['buildings','schema','units'].includes(key))put(e,o,key);
   for(const key of ['flags','choices'])if(b.roof)put(b.roof,was.roof||{},key);
@@ -319,6 +341,37 @@ function streetParts(e,o,notes){
 
 // A wall the editor holds in pieces keeps the id of the whole wall in front.
 const family=id=>v=>v.id===id||v.id.startsWith(id+'~');
+const root=id=>id.split('~')[0];
+// Opening a plan can cut one of its walls into pieces. While nobody touches
+// them the street plan keeps the whole wall. Any difference in the pieces puts
+// the pieces themselves in its place, with what stands on them.
+function usePieces(b,base,opened,edited){
+  const mine=(rows,id)=>(rows||[]).filter(w=>root(w.id)===id),ids=rows=>rows.map(w=>w.id).sort();
+  const byId=rows=>[...rows].sort((a,b)=>a.id.localeCompare(b.id));
+  const hosts=new Set([...b.roof?.sections||[],...b.roofs||[]].map(r=>r.host?.wall));
+  for(const id of new Set((base.walls||[]).map(w=>root(w.id)))){
+    const shipped=mine(base.walls,id),before=mine(opened.walls,id),after=mine(edited.walls,id);
+    if(equal(ids(shipped),ids(before)))continue;
+    // A roof held by a piece is measured along that piece.
+    if(equal(byId(before),byId(after))&&!after.some(w=>hosts.has(w.id)))continue;
+    const pieces=copy(after);
+    if(shipped.every(w=>w.kind===undefined))for(const w of pieces)if(w.kind==='solid')delete w.kind;
+    const at=b.walls.findIndex(w=>root(w.id)===id);
+    b.walls=b.walls.filter(w=>root(w.id)!==id);
+    b.walls.splice(at<0?b.walls.length:at,0,...pieces);
+    for(const [kind,host]of [['openings',o=>o],['fireplaces',f=>f.host]])for(const piece of b[kind]||[]){
+      const now=edited[kind]?.find(v=>v.id===piece.id);
+      if(now&&host(now)?.wall&&root(host(now).wall)===id){host(piece).wall=host(now).wall;piece.at=now.at;}
+    }
+  }
+  // What names a piece of a wall that stayed whole names the whole wall.
+  const has=new Set(b.walls.map(w=>w.id));
+  (function rename(v){
+    if(!v||typeof v!=='object')return;
+    if(typeof v.wall==='string'&&!has.has(v.wall)&&has.has(root(v.wall))&&edited.walls.some(w=>w.id===v.wall))v.wall=root(v.wall);
+    for(const [k,w]of Object.entries(v))if(!['walls','openings','fireplaces'].includes(k))rename(w);
+  })(b);
+}
 // Something put or moved on one piece of a wall belongs, in the street plan, to
 // the whole wall that piece was split from, at its distance along the whole.
 function onWholeWalls(b,opened,edited){
@@ -349,20 +402,9 @@ export function templateFromEdit(base,opened,edited){
   if(equal(o,e))return {template:copy(base),notes};
   const template=copy(base);template.plan=merge(base.plan,o,e);template.optional=[];
   const b=template.plan.buildings[0];
-  // The bridge can split an authored wall around a porch. Once a split
-  // carrier is moved, retain that carrier family and its remeasured openings
-  // together; a base opening's distance belongs to the unsplit carrier.
-  for(const w of base.plan.buildings[0].walls||[]){
-    const before=o.buildings[0].walls.find(v=>v.id===w.id),after=e.buildings[0].walls.find(v=>v.id===w.id);
-    if(!before||!after||equal([w.from,w.to],[before.from,before.to]))continue;
-    const mine=family(w.id),carriers=e.buildings[0].walls.filter(mine);
-    const lines=rows=>rows.map(v=>({id:v.id,from:v.from,to:v.to})).sort((a,b)=>a.id.localeCompare(b.id));
-    if(equal(lines(o.buildings[0].walls.filter(mine)),lines(carriers)))continue;
-    b.walls=b.walls.filter(v=>!mine(v)).concat(copy(carriers));
-    const openingIds=new Set(base.plan.buildings[0].openings.filter(v=>v.wall===w.id).map(v=>v.id));
-    b.openings=b.openings.filter(v=>!openingIds.has(v.id)&&!mine({id:v.wall||''}))
-      .concat(copy(e.buildings[0].openings.filter(v=>mine({id:v.wall||''}))));
-  }
+  // A dormer is measured along the edge of its roof, so the two go together.
+  if(b.dormers?.length&&!b.roofs)b.roofs=copy(e.buildings[0].roofs);
+  usePieces(b,base.plan.buildings[0],o.buildings[0],e.buildings[0]);
   // A fireplace is only drawn in a room, and most street plans name none.
   for(const f of e.buildings[0].fireplaces||[]){
     const room=roomFireplaceFrame(e.buildings[0],f)?.room;
@@ -370,28 +412,23 @@ export function templateFromEdit(base,opened,edited){
     const {joints,...kept}=copy(room);(b.rooms??=[]).push(kept);
   }
   onWholeWalls(b,o.buildings[0],e.buildings[0]);
-  // A dormer is measured along the edge of its roof, so the two go together.
-  if(b.dormers?.length&&!b.roofs)b.roofs=copy(e.buildings[0].roofs);
   for(const s of b.roof?.sections||[])s.pitch_source??='default';
   const known=[recordIds(base.plan.buildings[0]),recordIds(o.buildings[0])];
   // A porch outlives its roof.
   const sections=new Set((b.roof?.sections||[]).map(s=>s.id));
   for(const p of b.porches||[])if(p.roof&&known.some(v=>v.sections?.has(p.roof))&&!sections.has(p.roof))delete p.roof;
   prune(b,known);
-  // Some editor wall operations leave the cached outline alone. Move its
-  // matching vertices with the wall endpoints before measuring the house.
-  const endpoints=[],corners=e.buildings[0].walls.flatMap(w=>[w.from,w.to].map(p=>[w.level,p]));
-  for(const w of o.buildings[0].walls||[]){
-    const after=e.buildings[0].walls.find(v=>v.id===w.id);if(!after)continue;
-    for(const key of ['from','to'])if(!equal(w[key],after[key])
-      // A wall cut in two still has a wall end at its old corner.
-      &&!corners.some(([level,p])=>level===w.level&&equal(p,w[key])))endpoints.push({level:w.level,from:w[key],to:after[key]});
-  }
-  const reshape=(points,level)=>points?.map(p=>copy(endpoints.find(v=>(level===undefined||v.level===level)&&equal(v.from,p))?.to||p));
+  // The editor leaves the saved outlines alone when walls move, so they are
+  // drawn again from the outside walls before the house is measured.
+  const reshape=(points,level)=>{
+    const next=outlineFromWalls(points,o.buildings[0].walls||[],e.buildings[0].walls||[],level);
+    if(!next)throw new Error(openError);
+    return copy(next);
+  };
   if(equal(o.buildings[0].footprint,e.buildings[0].footprint)&&b.footprint)b.footprint=reshape(b.footprint);
   for(const l of b.levels||[]){
     const before=o.buildings[0].levels.find(v=>v.id===l.id),after=e.buildings[0].levels.find(v=>v.id===l.id);
-    if(before&&after&&equal(before.outline,after.outline))l.outline=reshape(l.outline,l.id);
+    if(l.outline?.length&&before&&after&&equal(before.outline,after.outline))l.outline=reshape(l.outline,l.id);
   }
   const geometry=body=>({walls:(body.walls||[]).map(w=>({id:w.id,level:w.level,from:w.from,to:w.to,footprint:w.footprint})).sort((a,b)=>a.id.localeCompare(b.id)),
     footprint:body.footprint,levels:(body.levels||[]).map(l=>({id:l.id,outline:l.outline})).sort((a,b)=>a.id.localeCompare(b.id))});

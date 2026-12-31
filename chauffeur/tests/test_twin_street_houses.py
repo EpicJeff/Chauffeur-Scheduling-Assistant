@@ -832,6 +832,19 @@ def test_failed_read_answers_over_http():
             assert answer.status_code == 503, (answer.status_code, answer.text)
             assert 'try again' in answer.json()['detail'].lower() and 'opened.json' not in answer.text
             assert c.client.get('/api/house/street-houses', headers=c.mum).status_code == 200
+            # Every route of the open house says the same, and nothing is changed.
+            work = '/house/street/' + ident + '/api/house/'
+            generation = in_workspace(ident, store.generation)
+            writes = {'twin/revert': {'round': edited, 'generation': generation},
+                      'editor/op': {'op': {'op': 'none'}, 'generation': generation},
+                      'editor/edit': {'edit': {'op': 'none'}, 'generation': generation}}
+            answers = {path: c.client.get(work + path, headers=c.mum) for path in (
+                'editor/state', 'twin', 'twin/revision', 'twin/stage', 'twin/fixes', f'twin/rounds/{edited}')}
+            answers.update({path: c.client.post(work + path, headers=c.mum, json=body) for path, body in writes.items()})
+            for path, answer in answers.items():
+                assert answer.status_code == 503, (path, answer.status_code, answer.text)
+                assert answer.json()['detail'] == 'The street house files could not be used just now. Try again.', path
+        assert in_workspace(ident, store.current_id) == edited
         answer = c.client.post(url + '/open', headers=c.mum, json={'from': 'work'}).json()
         assert (answer['from'], answer['round']) == ('work', edited)
         assert c.client.delete(url, headers=c.mum).status_code == 200

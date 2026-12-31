@@ -74,9 +74,11 @@ export function createTimeline({ getState, render, onPreview, log, signal, canSc
     Object.assign(getState(), state);
   }
   async function missing() {
-    try { await readState(); }
-    catch (error) { if (!error.reset) throw error; await now(); report(error); return; }
-    await now(); window.showGlobalAlert('That step is no longer kept.');
+    try {
+      try { await readState(); }
+      catch (error) { if (!error.reset) throw error; await now(); report(error); return; }
+      await now(); window.showGlobalAlert('That step is no longer kept.');
+    } catch (error) { onPreview(!!preview); sync(); report(error); }
   }
   signal.addEventListener('abort', () => { ++version; }, { once: true });
   el('time-now').addEventListener('click', () => now().catch(report), { signal });

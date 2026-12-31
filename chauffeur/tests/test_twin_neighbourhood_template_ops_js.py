@@ -29,10 +29,27 @@ import {pathToFileURL} from 'node:url';
 const input=JSON.parse(readFileSync(process.argv[2],'utf8'));
 const file=p=>pathToFileURL(input.root+'/static/twin/neighbourhood/'+p).href;
 const {templateFromEdit}=await import(file('template_edit.js'));
-const {templateProblems,stretchPlan,axisLimit}=await import(file('templates.js'));
+const {templateProblems,stretchPlan,translatePlan,axisLimit}=await import(file('templates.js'));
 const {roomFireplaceError}=await import(pathToFileURL(input.root+'/static/twin/room_fireplaces.js').href);
 const near=(a,b,label,by=1e-5)=>assert.ok(Math.abs(a-b)<=by,`${label}: ${a} against ${b}`);
 const finite=(v,path='plan')=>{if(typeof v==='number')assert.ok(Number.isFinite(v),path);else if(v&&typeof v==='object')for(const [k,w]of Object.entries(v))finite(w,path+'.'+k);};
+// Two records with the same values, to the last digits a re-centring can change.
+const alike=(a,b,path)=>{
+ if(typeof b==='number')return near(a,b,path);
+ if(!b||typeof b!=='object')return assert.equal(a,b,path);
+ assert.deepEqual(Object.keys(a),Object.keys(b),path);for(const k of Object.keys(b))alike(a[k],b[k],path+'.'+k);
+};
+// How far the house was moved: seen on the walls that nobody touched.
+const recentred=(base,t,opened,edited)=>{
+ const ends=w=>[...w.from,...w.to],by=body=>new Map(body.buildings[0].walls.map(w=>[w.id,ends(w)]));
+ const was=by(opened),now=by(edited),first=by(base.plan),last=by(t.plan);
+ const still=[...first.keys()].filter(id=>last.has(id)&&now.has(id)&&was.get(id).every((v,i)=>Math.abs(v-now.get(id)[i])<1e-6)
+  &&first.get(id).every((v,i)=>Math.abs(v-was.get(id)[i])<1e-6));
+ assert.ok(still.length,base.id+' has a wall that did not move');
+ const moves=still.map(id=>last.get(id).slice(0,2).map((v,k)=>v-first.get(id)[k]));
+ for(const m of moves)near(Math.hypot(m[0]-moves[0][0],m[1]-moves[0][1]),0,base.id+' moved as one');
+ return moves[0];
+};
 const centre=r=>[(r[0]+r[2])/2,(r[1]+r[3])/2];
 
 function openings(b,label){
@@ -100,7 +117,13 @@ for(const {base,opened,edits}of input.rows){
     assert.deepEqual(b.porches.find(v=>v.id===p.id),p,label+' porch '+p.id);
     assert.deepEqual(b.rooms.find(v=>v.id===p.id),base.plan.buildings[0].rooms.find(v=>v.id===p.id),label+' porch floor '+p.id);
    }
-   for(const kind of ['chimneys','fixtures','lights'])assert.deepEqual(b[kind],stretchPlan(base.plan,base,[0,0]).buildings[0][kind]?.map((v,i)=>b[kind][i]),label+' '+kind);
+   // The whole house may move, to keep a changed outline in the middle.
+   const shift=name==='move wall'?recentred(base,t,opened,edited):[0,0];
+   const want=translatePlan(base.plan,shift).buildings[0];
+   for(const kind of ['chimneys','fixtures','lights']){
+    assert.equal(b[kind]?.length,want[kind]?.length,label+' '+kind);
+    for(const [i,v]of (want[kind]||[]).entries())alike(b[kind][i],v,label+' '+kind+' '+i);
+   }
    let stretched=0;
    for(const [k,axis]of ['x','y'].entries())for(const sign of [-1,1]){
     const limit=axisLimit(t,axis);if(!limit)continue;stretched++;

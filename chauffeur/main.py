@@ -7913,11 +7913,10 @@ def _house_twin_revision(settings, round_id, *, draft=False):
 
 @app.get('/api/house/twin/revision')
 def house_twin_revision_api(request: Request, draft: bool = False):
-    from services import twin_store, storage, twin_street_houses as street
+    from services import twin_store, storage
     _house_twin_check_preview(request, draft)
     with twin_store._LOCK:
-        if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
-            raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
+        _street_ready()
         round_id = twin_store.current_id() if draft else twin_store.published_id()
         return _house_twin_revision(storage.get_settings(), round_id, draft=draft)
 
@@ -7930,12 +7929,11 @@ def _house_twin_check_preview(request, draft):
 
 @app.get("/api/house/twin")
 def house_twin_api(request: Request, draft: bool = False):
-    from services import twin_store, twin_site, twin_stage, storage, twin_street_houses as street
+    from services import twin_store, twin_site, twin_stage, storage
     _house_twin_check_preview(request, draft)
     twin_site.start_bearing_job()
     with twin_store.LIFECYCLE, twin_store._LOCK:
-        if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
-            raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
+        _street_ready()
         plan = twin_store.current() if draft else twin_store.published()
         round_id = twin_store.current_id() if draft else twin_store.published_id()
         return _house_fixture_response({'plan': plan, 'rounds': twin_store.rounds(),
@@ -8238,9 +8236,8 @@ def house_twin_glance(request: Request, panel_id: str | None = None):
 
 @app.get('/api/house/twin/stage')
 def house_twin_stage():
-    from services import twin_stage, twin_street_houses as street
-    if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
-        raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
+    from services import twin_stage
+    _street_ready()
     return twin_stage.read()
 
 
@@ -8257,6 +8254,16 @@ def _street_call(operation, *args):
                             detail='The street house files could not be used just now. Try again.') from exc
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+def _street_ready(refuse=True):
+    """A street house's own routes need its workspace: 503 while its files cannot be read, 409 once it was reset.
+
+    The routes that write name a reset themselves, with the generation they were given."""
+    from services import twin_street_houses as street
+    ident = street.workspace.get()
+    if ident and not _street_call(street.workspace_ready, ident) and refuse:
+        raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
 
 
 @app.get('/api/house/street-houses')
@@ -10136,6 +10143,7 @@ def house_twin_revert(body: dict = Body(default={})):
     gen = body.get('generation')
     if gen is not None and type(gen) is not int:
         raise HTTPException(status_code=400, detail='A generation must be a whole number.')
+    _street_ready(refuse=False)
     try:
         return {'round': twin_store.revert(round_id, generation=gen)}
     except twin_store.StaleGeneration as exc:
@@ -10148,9 +10156,8 @@ def house_twin_revert(body: dict = Body(default={})):
 
 @app.get("/api/house/twin/fixes")
 def house_twin_fixes_api():
-    from services import twin_store, twin_street_houses as street
-    if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
-        raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
+    from services import twin_store
+    _street_ready()
     return {'fixes': twin_store.fixes()}
 
 
@@ -10725,6 +10732,7 @@ def house_editor_op(request: Request, body: dict = Body(default={})):
         with twin_timing.span('lock'):
             locks.enter_context(twin_store.LIFECYCLE)
             locks.enter_context(twin_store._LOCK)
+        _street_ready(refuse=False)
         try:
             result = twin_edit.save(body.get('op'), parent['id'], reason=body.get('reason', ''),
                                     generation=body.get('generation'))
@@ -10755,6 +10763,7 @@ def house_editor_edit(request: Request, body: dict = Body(default={})):
     parent = require_parent_token(request.headers.get('x-member-token') or
                                   request.query_params.get('member_token'))
     with twin_store.LIFECYCLE:
+        _street_ready(refuse=False)
         result = _house_editor_call(twin_edit.save, body.get('edit'), parent['id'],
                                    reason=body.get('reason', ''), generation=body.get('generation'))
         return _house_fixture_response({**result, 'plan': twin_store.current()})
@@ -10870,8 +10879,7 @@ def house_editor_state(have_round: int | None = None):
     with twin_store.LIFECYCLE:
         from services import twin_street_houses as street
         if street.workspace.get():
-            if not street.workspace_ready(street.workspace.get()):
-                raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
+            _street_ready()
             current_round = twin_store.current_id()
             return {'plan': twin_store.current(), 'model': twin_store.current_model(),
                     'rounds': twin_store.rounds(), 'site': twin_site.site(),
@@ -10899,10 +10907,9 @@ def house_editor_state(have_round: int | None = None):
 
 @app.get('/api/house/twin/rounds/{round_id}')
 def house_twin_round(round_id: int):
-    from services import twin_model_bridge, twin_store, twin_street_houses as street
+    from services import twin_model_bridge, twin_store
     with twin_store.LIFECYCLE, twin_store._LOCK:
-        if street.workspace.get() and not street.workspace_ready(street.workspace.get()):
-            raise HTTPException(status_code=409, detail=street.RESET_MESSAGE)
+        _street_ready()
         model = _house_editor_call(twin_store._read_round, twin_store._state(), round_id, lookup=True)
         return _house_fixture_response({'plan': twin_model_bridge.flatten(model)})
 

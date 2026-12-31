@@ -134,6 +134,13 @@ try {
   r=await visit(generation,p=>p==='editor/state'?[200,{current_round:2,rounds:[rows[1]],plan:mine,...(generation?{generation}:{})}]:[404,{detail:'No such build or round.'}]);
   assert.deepEqual(alerts,['That step is no longer kept.']);assert.equal(r.state.rounds.length,1);
  }
+ // The step is gone and the next read fails too: the person hears about that one.
+ for(const generation of [7,null]){
+  r=await visit(generation,p=>round(p)||(p==='twin/revert'?[404,{detail:'No such twin round.'}]:[503,{detail:'Try again.'}]));
+  assert.deepEqual(alerts,['Try again.']);assert.equal(r.state.plan,mine);
+  r=await visit(generation,p=>p==='editor/state'?[503,{detail:'Try again.'}]:[404,{detail:'No such build or round.'}]);
+  assert.deepEqual(alerts,['Try again.']);assert.equal(r.previews.at(-1),false,'the tools come back');
+ }
  assert.deepEqual(domErrors,[]);assert.deepEqual(escaped,[]);
  console.log('  ok history list names the house, says when it was reset, and leaves the household request alone');process.exit(0);
 }catch(e){console.error(e.stack);process.exit(1);}

@@ -271,7 +271,7 @@ def _separators(building, walls, rooms, *, migration, replaced=(), usable_gaps=N
     for lid, pieces in added.items():
         wall, text = pieces[0]
         if len(pieces) > 1:
-            name = next(l['name'] for l in building['levels'] if l['id'] == lid)
+            name = next(l.get('name') or 'same floor' for l in building['levels'] if l['id'] == lid)
             text = f'I added {len(pieces)} invisible walls on the {name} to keep rooms apart; check them.'
         building['flags'].append({'level': lid, 'at': [(a + b) / 2 for a, b in zip(wall['from'], wall['to'])],
                                   'text': text, 'piece': wall['id'],
@@ -1538,7 +1538,7 @@ def _separator_flags(building):
         text = _SEPARATOR if ' invisible walls on the ' in old['text'] else old['text']
         if len(pieces) > 1:
             level = next(l for l in building['levels'] if l['id'] == old['level'])
-            text = f"I added {len(pieces)} invisible walls on the {level['name']} to keep rooms apart; check them."
+            text = f"I added {len(pieces)} invisible walls on the {level.get('name') or 'same floor'} to keep rooms apart; check them."
         a, b = _line(pieces[0], joints)
         building['flags'].append({**old, 'at': [(x + y) / 2 for x, y in zip(a, b)],
                                   'text': text, 'piece': pieces[0]['id'],
@@ -1550,7 +1550,7 @@ def _separator_flags(building):
         for wall in pieces:
             wall['flagged'] = True
         text = (_SEPARATOR if len(pieces) == 1 else
-                f"I added {len(pieces)} invisible walls on the {level['name']} to keep rooms apart; check them.")
+                f"I added {len(pieces)} invisible walls on the {level.get('name') or 'same floor'} to keep rooms apart; check them.")
         a, b = _line(pieces[0], joints)
         building['flags'].append({'level': level['id'], 'at': [(x + y) / 2 for x, y in zip(a, b)],
                                   'text': text, 'piece': pieces[0]['id'],

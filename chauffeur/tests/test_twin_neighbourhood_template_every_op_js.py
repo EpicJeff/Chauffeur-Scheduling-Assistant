@@ -389,6 +389,19 @@ CASES['add_pad / yard'] = ([one(op='add_pad', polygon=[[40, 40], [50, 40], [50, 
 CASES['set_climate_zone / devices'] = ([one(op='set_climate_zone', entity='climate.demo', scope='house')],
                                        'The heating and cooling zones were left out.')
 
+# These change nothing the street shows. Every other case must be seen in the saved plan.
+NOTHING_TO_SHOW = {
+    'move_building': 'where a house stands is the street\'s own choice', 'rotate_building': 'a full turn',
+    'set_solar_source': 'where solar readings come from', 'set_light_output': 'the brightness of a lamp',
+    'delete / dormer': 'the new dormer was taken away again',
+    'delete_chimney': 'the new chimney was taken away again', 'delete_fireplace': 'the new fireplace was taken away again',
+    'delete_fireplace / outside': 'the new fireplace was taken away again', 'delete_run': 'the new cabinets were taken away again',
+    'delete_light_fixture': 'the new lamp was taken away again',
+}
+
+# The editor joins the halves again unless the wall is one it already holds in pieces.
+CAN_BE_NOTHING = {'split_wall / outside'}
+
 DRIVER = r"""
 import {readFileSync,writeFileSync} from 'node:fs';import {pathToFileURL} from 'node:url';import assert from 'node:assert/strict';
 const input=JSON.parse(readFileSync(process.argv[2],'utf8'));
@@ -402,7 +415,47 @@ const places=b=>new Map(b.openings.flatMap(o=>{
  const n=Math.hypot(w.to[0]-w.from[0],w.to[1]-w.from[1]);
  return [[o.id,w.from.map((v,k)=>v+(w.to[k]-v)*o.at/n)]];
 }));
-for(const {base,opened,edited,label,note}of input.rows)try{
+// What the edit changed on the records the street shows, field by field, and
+// whether the saved plan has it. Points may have moved with the whole house.
+const HIDDEN=new Set(['src','joints','flags','flagged','choices','ha_area','fire','entity','device','read_geometry','wall','why','confidence']);
+const strip=v=>Array.isArray(v)?v.map(strip):v&&typeof v==='object'?Object.fromEntries(Object.entries(v).filter(([k,w])=>!HIDDEN.has(k)&&w!=null).map(([k,w])=>[k,strip(w)])):v;
+const number=v=>typeof v==='number',points=v=>Array.isArray(v)&&(v.length===2||v.length===4)&&v.every(number);
+const text=v=>JSON.stringify(v);
+function alike(a,b,shift,key,axis){
+ if(['plane_edges','gutters','pitches'].includes(key))return text(a)===text(b);
+ if(points(b)&&!['size_ft','base_size','downspouts','pitches'].includes(key))return points(a)&&a.length===b.length&&b.every((v,i)=>Math.abs(a[i]-v-shift[i%2])<(shift[0]||shift[1]?.08:1e-4));
+ if(number(b)){const s=/^(x|x0|x1|to_x)$/.test(key)?shift[0]:/^(y|y0|y1|to_y)$/.test(key)?shift[1]:0;return number(a)&&Math.abs(a-b-s)<(s?.08:1e-4);}
+ if(!b||typeof b!=='object')return a===b;
+ if(!a||typeof a!=='object')return false;
+ const ka=Object.keys(a),kb=Object.keys(b);return ka.length===kb.length&&kb.every(k=>alike(a[k],b[k],shift,Array.isArray(b)?key:k));
+}
+const live=b=>JSON.parse(text(b),(k,v)=>Array.isArray(v)?v.filter(r=>!['ghost','proposal'].includes(r?.state)):v);
+const street=house=>{const b=live(house);return {walls:b.walls.filter(w=>w.kind!=='separator'),openings:b.openings,porches:b.porches||[],chimneys:b.chimneys||[],dormers:b.dormers||[],
+ 'roof sections':b.roof?.sections||[],'roof extensions':b.roof?.extensions||[],levels:b.levels,rooms:b.rooms||[],
+ fireplaces:(b.fireplaces||[]).filter(f=>f.placement==='flush'),house:[{id:'house',materials:b.materials,foundation:b.foundation,base:b.base}]};};
+function carried(was,now,saved,shift){
+ const seen=[],lost=[];was=street(was);now=street(now);saved=street(saved);
+ // Rooms are floors and inside finishes: what they are called and their
+ // outline is settled by the walls, and only a drawn fireplace needs one.
+ for(const kind of Object.keys(now)){
+  for(const o of was[kind])if(!now[kind].some(v=>v.id===o.id)){seen.push(kind+' '+o.id+' gone');if(saved[kind].some(v=>v.id===o.id))lost.push(seen.at(-1));}
+  for(const v of now[kind]){
+   const o=was[kind].find(o=>o.id===v.id),s=saved[kind].find(o=>o.id===v.id),a=strip(o||{}),b=strip(v),c=strip(s||{});
+   for(const key of new Set([...Object.keys(a),...Object.keys(b)])){
+    if(alike(a[key],b[key],[0,0],key)&&alike(b[key],a[key],[0,0],key)||kind==='rooms'&&key==='polygon'||kind==='levels'&&key==='outline'||kind==='walls'&&['footprint','kind'].includes(key))continue;
+    // The place along a wall is checked in the world instead.
+    if(['openings','fireplaces'].includes(kind)&&['at','host'].includes(key))continue;
+    // Every save fits the porches to the walls again, a hair at a time.
+    if(kind==='porches'&&key==='polygon'&&o&&a[key].length===b[key].length&&b[key].every((p,i)=>Math.hypot(...p.map((n,k)=>n-a[key][i][k]))<.35))continue;
+    const what=kind+' '+v.id+' '+key;seen.push(what);
+    if(b[key]===undefined?c[key]!==undefined:!alike(c[key],b[key],shift,key))lost.push(what+': '+text(c[key])+' for '+text(b[key]));
+   }
+  }
+ }
+ // A window moved along its wall is only seen in the world.
+ return {seen,lost};
+}
+for(const {base,opened,edited,label,note,nothing,maybe}of input.rows)try{
  if(note?.startsWith('REFUSED ')){assert.throws(()=>templateFromEdit(base,opened,edited),{message:note.slice(8)});continue;}
  const {template:t,notes}=templateFromEdit(base,opened,edited),text=JSON.stringify(t);
  assert.deepEqual(notes,note?[note]:[]);assert.deepEqual(templateProblems(t),[]);
@@ -421,6 +474,13 @@ for(const {base,opened,edited,label,note}of input.rows)try{
   const d=p.map((v,k)=>v-shown.get(id)[k]);shift??=d;
   assert.ok(Math.hypot(d[0]-shift[0],d[1]-shift[1])<.15,'moved opening '+id+' by '+d);
  }
+ if(!note){
+  const first=places(opened.buildings[0]),moved=[...shown].filter(([id,p])=>!first.has(id)||Math.hypot(...p.map((v,k)=>v-first.get(id)[k]))>.01).map(v=>v[0]);
+  const {seen,lost}=carried(opened.buildings[0],edited.buildings[0],t.plan.buildings[0],shift||[0,0]);
+  assert.deepEqual(lost,[],'edited, but not in the saved plan');
+  if(nothing||maybe&&!seen.length&&!moved.length)assert.deepEqual([seen,moved,seen.length||t.plan],[[],[],base.plan],'nothing the street shows');
+  else{assert.ok(seen.length+moved.length,'the edit shows nowhere');assert.notDeepEqual(t.plan,base.plan,'nothing was saved');}
+ }
  for(const [k,axis]of ['x','y'].entries())for(const sign of [-1,1]){
   const d=[0,0];d[k]=sign*axisLimit(t,axis)*(k?t.depth_ft:t.frontage_ft);
   const b=stretchPlan(t.plan,t,d).buildings[0];assert.ok(!/null/.test(JSON.stringify(b.walls)));
@@ -428,7 +488,7 @@ for(const {base,opened,edited,label,note}of input.rows)try{
    for(const o of b.openings.filter(o=>o.wall===w.id))assert.ok(o.at-o.width/2>-1e-5&&o.at+o.width/2<n+1e-5,'opening off its wall '+o.id);}
  }
  out.push({label,template:t});
-}catch(e){failed++;console.log('FAIL '+label+': '+e.message.slice(0,500)+(e.cause?' '+e.cause.message:''));}
+}catch(e){failed++;console.log('FAIL '+label+': '+e.message.slice(0,900)+(e.cause?' '+e.cause.message:''));}
 writeFileSync(input.output,JSON.stringify(out));process.exitCode=failed?1:0;
 """
 
@@ -457,7 +517,8 @@ def part(index):
                     print(f'REFUSED {name}: {ident}: step {refused[0]}: {refused[1]}')
                     continue
                 print(f'EDITED {name}')
-                rows.append(dict(base=E.built(ident), opened=editor.row['opened'], edited=editor.plan(), label=f'{ident} {name}', note=note))
+                rows.append(dict(base=E.built(ident), opened=editor.row['opened'], edited=editor.plan(), label=f'{ident} {name}', note=note,
+                                 nothing=name in NOTHING_TO_SHOW, maybe=name in CAN_BE_NOTHING))
             editor.close()
             output = Path(scratch) / 'templates.json'
             code, text = run_node(DRIVER, dict(root=ROOT.as_posix(), rows=rows, output=str(output)))
