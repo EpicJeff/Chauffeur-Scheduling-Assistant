@@ -5221,3 +5221,44 @@ def seed_argyle_look():
         values[name] = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode()
     argyle_look.save_pictures(argyle_look.key(look), values, household=True, member_id='avery')
     argyle_look.set_own('avery', {'tint': '#2fa79a', 'hat': {'id': 'crown', 'color': '#d9ab42'}, 'scarf': {'id': 'knitted', 'color': '#d65f86'}})
+
+
+# Shared invented cooked room: used by the viewer round-trip and demo shot.
+COOKED_VIEWER_FIXTURE = r"""
+const {writeCookedScene}=await import(file('static/twin/cooked/writer.js'));
+const {writeCookedLight}=await import(file('static/twin/cooked/light_writer.js'));
+const {daylightLook}=await baked('daylight');
+const {bakedMaterial}=await baked('frame_material');
+const F=await import(file('static/twin/cooked/format.js'));
+const key='a'.repeat(32);
+const manifest={version:1,key,inputs:key,layout:'fixture',page:64,pages:1,vertexPages:0,models:[],points:null,
+ layers:[{id:'lamp',kind:'lamp',lamp:'invented',scale:1,tiles:[0],columns:1,bytes:100}]};
+const cameraData={position:[0,0,4],target:[0,0,0],up:[0,1,0],fov:38,near:.1,far:100};
+async function fixture(renderer={toneMapping:THREE.ACESFilmicToneMapping,toneMappingExposure:1,outputColorSpace:THREE.SRGBColorSpace},sum={texture:null}) {
+ const host=new THREE.Scene();host.background=new THREE.Color(.1,.1,.1);
+ const geometry=new THREE.PlaneGeometry(2,2);
+ geometry.setAttribute('uv3',geometry.attributes.uv.clone());
+ geometry.setAttribute('lmLightPage',new THREE.Float32BufferAttribute([0,0,0,0],1));
+ geometry.setAttribute('bakedPlace',new THREE.Float32BufferAttribute([0,0,0,0],1));
+ const rich=bakedMaterial(new THREE.MeshStandardMaterial({color:0x8499bb,roughness:.35}),{sum,manifest,kind:'surface',rich:'rich',vertexGlow:false});
+ const mesh=new THREE.Mesh(geometry,rich);mesh.name='rich wall';host.add(mesh);
+ const room=new THREE.Mesh(new THREE.PlaneGeometry(8,8),new THREE.MeshBasicMaterial({color:0x335544}));room.position.z=-1;room.name='room';host.add(room);
+ const rows=[{start:0,end:6,shown:true}],batch={mesh,saved:geometry.index.array,rows};
+ const views=[{name:'overview',camera:cameraData,limits:{},show(){room.visible=true;}},
+ {name:'kitchen',camera:{...cameraData,position:[.4,.2,3]},limits:{minDistance:1,maxDistance:10},show(){room.visible=false;}}];
+ const depthMaterial=new THREE.MeshBasicMaterial({colorWrite:false});
+ const depthMesh=new THREE.Mesh(geometry,depthMaterial),depthGroup=new THREE.Group();depthGroup.renderOrder=-Infinity;depthGroup.add(depthMesh);host.add(depthGroup);
+ const depth={mesh:depthMesh,saved:geometry.index.array,rows};
+ const plant=new THREE.InstancedMesh(new THREE.PlaneGeometry(.2,.2),new THREE.MeshBasicMaterial({color:0x448844}),2);
+ plant.name='two plants';plant.setMatrixAt(0,new THREE.Matrix4().makeTranslation(-1.3,-.8,0));plant.setMatrixAt(1,new THREE.Matrix4().makeTranslation(1.3,-.8,0));host.add(plant);
+ const look=daylightLook({look:{sun:0,ambient:0}});
+ const source={frame:{color:[batch],depth:[depth],plantNodes:[plant],nodes:[room]},baked:key,round:1,scene:host,renderer,look,
+ lamps:[{id:'lamp',members:['invented'],name:'Room lamp',on:true,rgb:[1,.8,.6],onRgb:[1,.8,.6],glow:{rgb:[1,.8,.6],level:1}}],
+ day:{cookSource:()=>({current:{sun:{rgb:[0,0,0]}},cache:null})},reflections:{texture:null},
+ beforeRender(){host.updateMatrixWorld(true);}};
+ const {scene,packer}=await writeCookedScene({source,views,pause:async()=>{}});
+ await writeCookedLight({scene,packer,source,pause:async()=>{}});
+ const packed=packer.finish(scene,{baked:key,round:1});
+ return {scene,packed,host,mesh,room,rich,views};
+}
+"""

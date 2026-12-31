@@ -215,19 +215,22 @@ async function browserImage(bytes, mime) {
     try { const image = new Image(); image.src = url; await image.decode(); return image; }
     finally { URL.revokeObjectURL(url); }
 }
-export async function rebuildTextures(scene, files, {readArray, decodeImage = browserImage} = {}) {
+export async function rebuildTextures(scene, files, {readArray, decodeImage = browserImage, pause = async () => {}} = {}) {
     const images = new Map(), textures = [];
-    for (const saved of scene.textures) {
-        const key = JSON.stringify(saved.source);
-        if (!images.has(key)) images.set(key, saved.source.mime
-            ? await decodeImage(files.get(saved.source.file), saved.source.mime) : readArray(saved.source, files));
-        const data = images.get(key), {width, height, depth} = saved;
-        const texture = saved.source.mime ? new THREE.Texture(data)
-            : saved.params.kind === 'array' ? new THREE.DataArrayTexture(data, width, height, depth)
-            : saved.params.kind === '3d' ? new THREE.Data3DTexture(data, width, height, depth)
-            : new THREE.DataTexture(data, width, height);
-        const {kind, ...params} = saved.params;
-        Object.assign(texture, decodeRecord(params, textures)); texture.needsUpdate = true; textures.push(texture);
-    }
-    return textures;
+    try {
+        for (const saved of scene.textures) {
+            await pause();
+            const key = JSON.stringify(saved.source);
+            if (!images.has(key)) images.set(key, saved.source.mime
+                ? await decodeImage(files.get(saved.source.file), saved.source.mime) : readArray(saved.source, files));
+            const data = images.get(key), {width, height, depth} = saved;
+            const texture = saved.source.mime ? new THREE.Texture(data)
+                : saved.params.kind === 'array' ? new THREE.DataArrayTexture(data, width, height, depth)
+                : saved.params.kind === '3d' ? new THREE.Data3DTexture(data, width, height, depth)
+                : new THREE.DataTexture(data, width, height);
+            const {kind, ...params} = saved.params;
+            Object.assign(texture, decodeRecord(params, textures)); texture.needsUpdate = true; textures.push(texture);
+        }
+        return textures;
+    } catch (error) {textures.forEach(texture => texture.dispose()); throw error;}
 }
