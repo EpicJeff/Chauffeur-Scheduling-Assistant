@@ -380,6 +380,38 @@ def get_attribute_history(entity_id: str, since: str, ttl: float = 30) -> list:
     return rows
 
 
+def read_history(entity_id, days, attribute=None):
+    """Uncached recorder read. None means failure, never absence of events."""
+    import datetime as dt
+    from urllib.parse import quote
+    start = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)
+    params = {'filter_entity_id': entity_id, 'end_time': dt.datetime.now(dt.timezone.utc).isoformat()}
+    if attribute is None:
+        params['no_attributes'] = '1'
+        params['minimal_response'] = '1'
+        params['significant_changes_only'] = '0'
+    data = _request('GET', '/history/period/' + quote(start.isoformat()), params=params, timeout=30)
+    if not isinstance(data, list):
+        return None
+    result = []
+    for group in data:
+        if not isinstance(group, list):
+            return None
+        # HA's minimal rows omit entity_id after the first full row.
+        group_entity = None
+        for row in group:
+            if not isinstance(row, dict):
+                return None
+            group_entity = row.get('entity_id', group_entity)
+            if group_entity != entity_id:
+                continue
+            stamp = (row.get('last_updated') if attribute else row.get('last_changed')) or row.get('last_changed') or row.get('last_updated')
+            value = row.get('state') if attribute is None else (row.get('attributes') or {}).get(attribute)
+            if stamp is not None and value is not None:
+                result.append((stamp, value))
+    return result
+
+
 def get_history(entity_id: str, hours: int = 24, ttl: float = _HISTORY_TTL) -> list:
     """[(datetime, state_string)] for one entity over the last `hours`.
 

@@ -423,7 +423,7 @@ def derived(ids):
     The route reads them once its response has started, so the stand-in stays until the
     test's People() context ends (patch.stopall there)."""
     import main
-    patch.object(main, '_house_stream_entities', lambda area=None: set(ids)).start()
+    patch.object(main, '_house_stream_entities', lambda area=None, *, draft=False: set(ids)).start()
     yield
 
 
@@ -660,7 +660,7 @@ def _house(areas=('kitchen', 'garage')):
 
 def test_stream_set_is_derived_from_the_house():
     import main
-    with fake_ha() as hub, People() as who, patch.object(main, '_house_ha_context', lambda settings=None: _house()):
+    with fake_ha() as hub, People() as who, patch.object(main, '_house_ha_context', lambda settings=None, published=False: _house()):
         got = main._house_stream_entities()
         check(got == {'light.kitchen', 'lock.back'},
               f'every device in an area, and each room\'s lights, never one in no area: {sorted(got)}')
@@ -685,7 +685,7 @@ def test_stream_set_is_derived_from_the_house():
             check({c['entity_id'] for c in n.changes()} == {'light.kitchen'}, f'the kitchen only: {pairs(n)}')
         finally:
             check(s.close() and n.close(), 'the streams end')
-    with fake_ha(), patch.object(main, '_house_ha_context', lambda settings=None: ({'buildings': []}, {'available': False, 'areas': [], 'devices': []})):
+    with fake_ha(), patch.object(main, '_house_ha_context', lambda settings=None, published=False: ({'buildings': []}, {'available': False, 'areas': [], 'devices': []})):
         check(main._house_stream_entities() == set(), 'no Home Assistant catalogue: an empty set, no error')
 
 

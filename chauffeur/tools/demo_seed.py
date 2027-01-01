@@ -5068,6 +5068,77 @@ def seed_argyle_project_card():
     return {'card': 'projects', 'params': seed_board()}
 
 
+def seed_house_watch(fake=None):
+    """Eight invented checks and a garage question, only in demo storage."""
+    import os
+    import time
+    from pathlib import Path
+    from services import storage
+    root = Path(os.environ.get('CHAUFFEUR_DATA_DIR', '')).resolve()
+    if (not root.name.startswith('chauffeur_demo_') or not root.is_dir()
+            or not Path(storage.DB_PATH).resolve().is_relative_to(root)):
+        raise RuntimeError('house-watch seed requires isolated demo storage')
+    if not storage.get_member('avery'):
+        raise RuntimeError('house-watch seed needs the demo household')
+    now = time.time()
+    storage.patch_settings(dict(house_watch_enabled=True, house_watch_started=True,
+        house_watch_sensitivity='high', house_watch_quiet_start='22:00', house_watch_quiet_end='06:00'))
+    places = [('garage','Demo garage','presence'),('pool','Demo pool house','motion'),('porch','Demo porch','camera')]
+    devices = []
+    for key, name, kind in places:
+        eid = 'binary_sensor.demo_'+key+'_presence'
+        source_kind = 'motion' if kind=='camera' else kind
+        storage.save_house_place(dict(id='demo-'+key,name=name,outdoor=key=='porch',by_person=False,
+            sources=[dict(entity_id=eid,kind=source_kind)], signs=[],proven=[eid]))
+        entities = [(eid,'off',dict(device_class='occupancy' if kind=='presence' else 'motion',friendly_name=name+' detector'))]
+        if kind=='camera': entities.append(('camera.demo_house_porch','idle',dict(friendly_name='Demo porch camera')))
+        devices.append(dict(id='demo-watch-'+key,name=name,area_id='demo-watch-'+key,entities=entities))
+    specs = [('garage','Demo garage left open','urgent','ask','cover','open','cover.close_cover'),
+        ('pool-lamp','Demo pool house lamp','important','ask','light','on','light.turn_off'),
+        ('porch-lamp','Demo porch lamp','minor','always','light','on','light.turn_off'),
+        ('fan','Demo pool house fan','minor','off','fan','on','fan.turn_off'),
+        ('window','Demo garage window','important','ask','binary_sensor','on',None),
+        ('leak','Demo pool house leak','urgent','ask','binary_sensor','off',None),
+        ('lock','Demo porch lock','urgent','ask','lock','locked','lock.lock'),
+        ('speaker','Demo pool house speaker','minor','ask','media_player','playing','media_player.media_pause')]
+    for i,(key,title,importance,mode,domain,state,service) in enumerate(specs):
+        eid=domain+'.demo_watch_'+key.replace('-','_')
+        condition=dict(type='state',entity_id=eid,states=['open' if domain=='cover' else 'unlocked' if domain=='lock' else 'on' if key=='leak' else state])
+        conditions=[condition]
+        if service: conditions.append(dict(type='nobody_home'))
+        replay=dict(status='frequent' if mode=='off' else 'ready',days=12,asks_count=10 if mode=='off' else 2,
+            asks_days=10 if mode=='off' else 2, asks=[dict(at=dt.datetime.fromtimestamp(now-86400).astimezone().isoformat())],
+            reason='Would have asked too often.' if mode=='off' else None)
+        storage.save_house_check(dict(id='demo-watch-'+key,title=title,question='Every phone I can see is out. Close the Demo garage?' if key=='garage' else title+' needs attention.',
+            why='The Demo garage has been open for six minutes.' if key=='garage' else 'An invented house check.',
+            conditions=conditions,for_minutes=6,importance=importance,mode=mode,new=key=='window',
+            source='hazard' if key=='leak' else 'model',action=dict(entity_id=eid,service=service,data={}) if service else None,
+            replay=replay,always_by='avery' if mode=='always' else None))
+        device_name=title.removesuffix(' left open')
+        attrs=dict(friendly_name=device_name)
+        if domain=='cover': attrs['device_class']='garage'
+        if key=='leak': attrs['device_class']='moisture'
+        if key=='window': attrs['device_class']='window'
+        devices.append(dict(id='demo-watch-device-'+key,name=device_name,area_id='demo-watch-garage' if key=='garage' else 'demo-watch-pool',entities=[(eid,state,attrs)]))
+    for i,(answer,member,auto) in enumerate([('do','avery',False),('not_now','jordan',False),('always','avery',True)]):
+        storage.save_house_ask(dict(id='demo-watch-past-'+str(i),check_id='demo-watch-garage',opened_ts=now-(i+1)*86400,
+            answered_ts=now-(i+1)*86400+20,state='answered',answer=answer,answered_by=member,auto=auto,
+            recipients=['avery','jordan'],text='Demo garage was open.',device_name='Demo garage',
+            result='Demo garage is confirmed closed.' if answer!='not_now' else 'Quiet until this situation ends.'))
+    aid='demo-watch-garage-open'
+    storage.save_house_ask(dict(id=aid,check_id='demo-watch-garage',opened_ts=now-60,state='open',
+        recipients=['avery','jordan'],text='Every phone I can see is out and the Demo garage has been open six minutes. Close it?',device_name='Demo garage'))
+    storage.update_house_check('demo-watch-garage',dict(episode=aid))
+    if fake is not None:
+        for key,name,_ in places:
+            fake.areas.append(dict(area_id='demo-watch-'+key,name=name))
+        fake.devices.extend(devices)
+        for d in devices:
+            for eid,state,attrs in d['entities']:
+                fake.states[eid]=dict(entity_id=eid,state=state,attributes=attrs,last_changed=dt.datetime.fromtimestamp(now-3600).astimezone().isoformat())
+    return dict(ask_id=aid,check_id='demo-watch-garage')
+
+
 def seed_argyle_waiting(shot):
     """Invented waiting/finished state, only in the isolated capture database."""
     import os

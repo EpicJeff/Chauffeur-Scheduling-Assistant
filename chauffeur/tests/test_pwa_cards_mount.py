@@ -1571,6 +1571,7 @@ w.pwaDriveRestore = () => d.getElementById('action-sheet').append(d.getElementBy
 w.pwaRowsFromDom = () => [{kind:'drive',eventId:'event',legId:'leg',state:'upcoming',primary:"openActionSheet('Home','School','School','event','leg')"}];
 w.eval(fs.readFileSync(process.argv[2] + '/pwa_cards.js','utf8') + '\nwindow.catalogIds = PWA_CARD_IDS;');
 w.eval(fs.readFileSync(process.argv[2] + '/pwa_card_mounts.js','utf8'));
+w.eval(fs.readFileSync(process.argv[2] + '/pwa_house_ask.js','utf8'));
 assert.deepEqual([...w.PwaCards.ids()].sort(), [...w.catalogIds].sort());
 const nodes = {next_thing:'hero',needs_you:'needs',day:'day',plan_day:'pane-events',drive:'action-sheet-content',chores:'chores-content',lists:'house-lists',tasks:'house-tasks',projects:'projects-container',rewards:'chores-content'};
 for (const [id, nodeId] of Object.entries(nodes)) {

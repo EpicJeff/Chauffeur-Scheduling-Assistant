@@ -1,0 +1,1641 @@
+{% from 'components/settings_drawer.html' import settings_drawer, settings_section with context %}
+{%- set _q = request.query_params if request is defined else {} -%}
+{%- if _q.get('kiosk') != 'true' and _q.get('tabs') is none and _q.get('panel') != 'true' -%}
+{# "What Argyle has learned" — included by templates/work.html under
+   [data-page-tab="learned"]. Wall panels, kiosks and filtered embeds render
+   nothing here, matching settings_drawer.html. #}
+<style>
+  [data-mode-group] input:focus-visible + .chf-mode,
+  [data-check-toggle]:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; border-radius: 6px; }
+</style>
+<div x-data="houseLearnedPage()" x-init="init()"
+     @chf-page-tab.window="onTab($event.detail)"
+     class="panel-page max-w-5xl mx-auto px-4 sm:px-6 pt-6 pb-28" x-cloak>
+
+    {# Non-parent (403): show ONLY the plain sentence and nothing else. #}
+    <template x-if="forbidden">
+        <div data-learned-forbidden role="alert"
+             class="bg-gray-800/70 border border-gray-700 rounded-2xl px-4 py-4 text-sm text-gray-300">
+            Only parents can see this.
+        </div>
+    </template>
+
+    {# Settings drawer — stays in the island and outside any <template> so
+       settings_registry.py and settings_drawer.js always find #learned. #}
+    {% call settings_drawer('learned', 'Learned', sections=[('learned', 'House watching')]) %}
+    {% call settings_section('learned', 'House watching') %}
+    <div class="bg-gray-900 rounded-xl p-4 space-y-4">
+        <label class="flex items-center justify-between bg-gray-800 rounded-xl border border-gray-700 px-4 py-3 cursor-pointer">
+            <span class="text-sm font-semibold text-gray-200">Watch the house</span>
+            <input type="checkbox" x-model="s.house_watch_enabled" @change="saveSetting('enabled')"
+                   :disabled="!!settingBusy" class="h-5 w-5 accent-blue-500">
+        </label>
+
+        <fieldset class="bg-gray-800 rounded-xl border border-gray-700 px-4 py-3 space-y-2.5">
+            <legend class="text-xs font-semibold text-gray-400 px-1">Sensitivity</legend>
+            <template x-for="opt in sensitivityOptions" :key="opt.value">
+                <label class="flex items-start gap-3 rounded-lg px-2.5 py-2 cursor-pointer transition-colors"
+                       :class="s.house_watch_sensitivity === opt.value ? 'bg-gray-900/90 border border-blue-500/50' : 'hover:bg-gray-900/40 border border-transparent'">
+                    <input type="radio" name="house_watch_sensitivity" :value="opt.value"
+                           x-model="s.house_watch_sensitivity" @change="saveSetting('sensitivity')"
+                           :disabled="!!settingBusy" class="mt-0.5 h-4 w-4 accent-blue-500 shrink-0">
+                    <span class="min-w-0">
+                        <span class="block text-sm font-semibold text-gray-100" x-text="opt.label"></span>
+                        <span class="block text-xs text-gray-400" x-text="opt.help"></span>
+                    </span>
+                </label>
+            </template>
+        </fieldset>
+
+        <div class="grid grid-cols-2 gap-3">
+            <label class="block bg-gray-800 rounded-xl border border-gray-700 px-4 py-3">
+                <span class="block text-xs font-semibold text-gray-400 mb-1">Quiet hours start</span>
+                <input type="time" x-model="s.house_watch_quiet_start" @change="saveSetting('quiet')"
+                       :disabled="!!settingBusy"
+                       class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-sm text-white">
+            </label>
+            <label class="block bg-gray-800 rounded-xl border border-gray-700 px-4 py-3">
+                <span class="block text-xs font-semibold text-gray-400 mb-1">Quiet hours end</span>
+                <input type="time" x-model="s.house_watch_quiet_end" @change="saveSetting('quiet')"
+                       :disabled="!!settingBusy"
+                       class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-sm text-white">
+            </label>
+        </div>
+        <p class="text-[11px] text-gray-500 -mt-2 px-1">
+            Only urgent questions in these hours
+        </p>
+
+        <label class="flex items-center justify-between bg-gray-800 rounded-xl border border-gray-700 px-4 py-3 cursor-pointer">
+            <span class="text-sm font-semibold text-gray-200">Ask other adults too</span>
+            <input type="checkbox" x-model="s.house_watch_adults" @change="saveSetting('adults')"
+                   :disabled="!!settingBusy" class="h-5 w-5 accent-blue-500">
+        </label>
+
+        <p x-show="settingError" x-text="settingError" role="alert" aria-live="polite"
+           class="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2"></p>
+    </div>
+    {% endcall %}
+    {% endcall %}
+
+    {# Main parent view #}
+    <template x-if="!forbidden">
+    <div class="space-y-5">
+        <header>
+            <h2 class="panel-page-title">What Argyle has learned</h2>
+            <p class="text-sm text-gray-400">
+                Argyle works out what is worth watching in the house, asks when it matters, and remembers your answers.
+            </p>
+        </header>
+
+        <p x-show="!loaded && !loadError" class="text-xs text-gray-500 italic px-1">Loading…</p>
+
+        <div x-show="loadError" role="alert" aria-live="polite"
+             class="bg-red-500/10 border border-red-500/30 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+            <p class="text-sm text-red-200" x-text="loadError"></p>
+            <button type="button" @click="load()"
+                    class="shrink-0 text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700">Try again</button>
+        </div>
+
+        {# Page-level notice (e.g. after forgetting a check) #}
+        <template x-if="pageNotice">
+            <div data-page-notice role="status" aria-live="polite"
+                 class="bg-gray-800 border border-gray-700 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+                <p class="text-sm text-gray-200" x-text="pageNotice"></p>
+                <button type="button" @click="pageNotice = ''" aria-label="Dismiss notice"
+                        class="shrink-0 text-xs font-semibold text-gray-400 hover:text-white px-2 py-1 rounded">Dismiss</button>
+            </div>
+        </template>
+
+        {# 2. State strip #}
+        <template x-if="loaded">
+            <div data-learned-strip :data-strip-state="strip">
+
+                {# Not connected #}
+                <template x-if="strip === 'disconnected'">
+                    <div class="bg-gray-800 rounded-2xl border border-gray-700 px-4 py-4">
+                        <p class="text-sm font-semibold text-gray-200">Home Assistant is not connected.</p>
+                    </div>
+                </template>
+
+                {# Off (settings_off sibling pattern) #}
+                <template x-if="strip === 'off'">
+                    <div data-settings-off
+                         class="bg-gray-800 rounded-2xl border border-gray-700 px-4 py-4 space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <p class="text-sm text-gray-300 leading-relaxed">
+                                Argyle will look at the devices and their history and list what it would watch.
+                                Nobody is asked anything until you start it. Device and room names go to the AI model;
+                                your address, people's names and camera pictures do not.
+                            </p>
+                            <button type="button" data-turn-on @click="turnOn()" :disabled="!!stripBusy"
+                                    class="shrink-0 self-start sm:self-center text-xs font-bold px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50">
+                                <span x-text="stripBusy ? 'Turning on…' : 'Turn on'"></span>
+                            </button>
+                        </div>
+                        <p x-show="stripError" x-text="stripError" role="alert" aria-live="polite"
+                           class="text-xs text-red-300"></p>
+                    </div>
+                </template>
+
+                {# Looking #}
+                <template x-if="strip === 'looking'">
+                    <div class="bg-gray-800 rounded-2xl border border-blue-500/40 px-4 py-4 space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="inline-block w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse shrink-0" aria-hidden="true"></span>
+                                <span class="text-sm font-bold text-gray-100" x-text="progress.stageText"></span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-3 text-xs font-semibold text-gray-400">
+                                <span x-show="progress.itemsText" x-text="progress.itemsText"></span>
+                                <span x-show="progress.roomsText" x-text="progress.roomsText"></span>
+                            </div>
+                        </div>
+                        <div class="h-1.5 rounded-full bg-gray-900 overflow-hidden">
+                            <div class="h-full bg-blue-500 transition-all" :style="'width:' + Math.max(8, progress.percent) + '%'"></div>
+                        </div>
+                        <p x-show="overview.finder && overview.finder.last_error"
+                           x-text="overview.finder ? overview.finder.last_error : ''"
+                           class="text-xs text-amber-300"></p>
+                        <p x-show="overview.watcher && overview.watcher.last_error"
+                           x-text="overview.watcher ? overview.watcher.last_error : ''"
+                           class="text-xs text-amber-300"></p>
+                    </div>
+                </template>
+
+                {# Ready, not started #}
+                <template x-if="strip === 'ready'">
+                    <div class="bg-gray-800 rounded-2xl border border-teal-500/40 px-4 py-4 space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div class="space-y-1">
+                                <p class="text-sm font-semibold text-gray-100">
+                                    Look through the list. Nothing is asked until you start.
+                                </p>
+                                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
+                                    <span x-show="lastLookText" x-text="'Last look: ' + lastLookText"></span>
+                                    <button type="button" data-look-again @click="lookAgain()" :disabled="!!stripBusy"
+                                            class="text-xs font-semibold text-blue-300 hover:text-blue-200 underline underline-offset-2 disabled:opacity-50">
+                                        Look again now
+                                    </button>
+                                    <span x-show="historyText" x-text="historyText"></span>
+                                </div>
+                            </div>
+                            <button type="button" data-start-watching @click="startWatching()" :disabled="!!stripBusy"
+                                    class="shrink-0 self-start sm:self-center text-xs font-bold px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50">
+                                <span x-text="stripBusy ? 'Starting…' : 'Start watching'"></span>
+                            </button>
+                        </div>
+                        <p x-show="stripError" x-text="stripError" role="alert" aria-live="polite"
+                           class="text-xs text-red-300"></p>
+                        <p x-show="overview.finder && overview.finder.last_error"
+                           x-text="overview.finder ? overview.finder.last_error : ''"
+                           role="alert" class="text-xs text-amber-300"></p>
+                        <p x-show="overview.watcher && overview.watcher.last_error"
+                           x-text="overview.watcher ? overview.watcher.last_error : ''"
+                           role="alert" class="text-xs text-amber-300"></p>
+                    </div>
+                </template>
+
+                {# Watching #}
+                <template x-if="strip === 'watching'">
+                    <div class="bg-gray-800 rounded-2xl border border-gray-700 px-4 py-3.5 space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <span class="text-sm font-bold text-gray-100" x-text="watchingText"></span>
+                                <span x-show="historyText" class="text-xs text-gray-400" x-text="historyText"></span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+                                <span x-text="lastLookText ? 'Last look: ' + lastLookText : 'No look yet'"></span>
+                                <button type="button" data-look-again @click="lookAgain()" :disabled="!!stripBusy"
+                                        class="text-xs font-bold px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 hover:bg-gray-700 disabled:opacity-50">
+                                    Look again now
+                                </button>
+                            </div>
+                        </div>
+                        <p x-show="stripError" x-text="stripError" role="alert" aria-live="polite"
+                           class="text-xs text-red-300"></p>
+                        <div x-show="overview.watcher && overview.watcher.last_error" role="alert"
+                             class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2"
+                             x-text="overview.watcher ? overview.watcher.last_error : ''"></div>
+                        <div x-show="overview.finder && overview.finder.last_error" role="alert"
+                             class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2"
+                             x-text="overview.finder ? overview.finder.last_error : ''"></div>
+                    </div>
+                </template>
+            </div>
+        </template>
+
+        {# 3. Watch for something (connected, enabled, and not empty first-look) #}
+        <template x-if="loaded && overview.connected && overview.settings && overview.settings.enabled && (strip !== 'looking' || overview.checks.length > 0)">
+            <section data-watch-for class="bg-gray-800/80 rounded-2xl border border-gray-700 px-4 py-3.5 space-y-2.5">
+                <form @submit.prevent="submitWatchFor()" class="flex flex-col sm:flex-row gap-2">
+                    <label for="learned-watch-for-input" class="sr-only">Watch for something</label>
+                    <input id="learned-watch-for-input" type="text" x-model="watchText"
+                           placeholder="Tell me if the freezer door is left open"
+                           class="flex-1 min-w-0 bg-gray-900 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-blue-500">
+                    <button type="submit" data-watch-for-submit
+                            :disabled="!!watchBusy || !!(overview.request && overview.request.state === 'looking') || !!(overview.finder && overview.finder.running)"
+                            class="shrink-0 text-xs font-bold px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50">
+                        <span x-text="watchBusy ? 'Sending…' : 'Watch for this'"></span>
+                    </button>
+                </form>
+
+                <p x-show="watchError" x-text="watchError" role="alert" aria-live="polite"
+                   class="text-xs text-red-300"></p>
+
+                <template x-if="overview.request">
+                    <div data-watch-request role="status" aria-live="polite"
+                         class="rounded-xl px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2"
+                         :class="overview.request.state === 'failed'
+                             ? 'bg-red-500/10 border border-red-500/30 text-red-200'
+                             : (overview.request.state === 'looking'
+                                 ? 'bg-blue-500/10 border border-blue-500/30 text-blue-200'
+                                 : 'bg-teal-500/10 border border-teal-500/30 text-teal-200')">
+                        <div class="min-w-0 space-y-0.5">
+                            <div x-show="overview.request.text" class="font-semibold" x-text="overview.request.text"></div>
+                            <div x-text="overview.request.message || (overview.request.state === 'looking' ? 'Argyle is looking; the result will be on the page.' : '')"></div>
+                        </div>
+                        <button type="button" x-show="overview.request.check_id"
+                                @click="jumpToCheck(overview.request.check_id)"
+                                class="shrink-0 text-xs font-bold px-2.5 py-1 rounded-lg bg-gray-900 border border-gray-700 text-gray-100 hover:bg-gray-700">
+                            Show check
+                        </button>
+                    </div>
+                </template>
+            </section>
+        </template>
+
+        {# 4. Checks (shown when connected and either checks exist or enabled and not in empty first-look) #}
+        <template x-if="loaded && overview.connected && (overview.checks.length > 0 || (overview.settings.enabled && strip !== 'looking'))">
+            <section data-learned-checks class="space-y-4">
+                {# Filter chips with counts #}
+                <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter checks">
+                    <template x-for="chip in filterChips" :key="chip.key">
+                        <button type="button" :data-filter-chip="chip.key"
+                                @click="filter = chip.key"
+                                :aria-pressed="filter === chip.key ? 'true' : 'false'"
+                                class="text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5"
+                                :class="filter === chip.key
+                                    ? 'bg-blue-600 text-white border-blue-500'
+                                    : 'bg-gray-800 text-gray-300 border-gray-700 hover:bg-gray-700 hover:text-white'">
+                            <span x-text="chip.label"></span>
+                            <span class="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                                  :class="filter === chip.key ? 'bg-blue-700/80 text-white' : 'bg-gray-700 text-gray-300'"
+                                  x-text="chip.count"></span>
+                        </button>
+                    </template>
+                </div>
+
+                <p x-show="!groupedChecks.length" class="text-xs text-gray-500 italic px-1">
+                    <span x-text="overview.checks.length ? 'No checks match this filter.' : 'No checks yet.'"></span>
+                </p>
+
+                {# Groups: New; Urgent, Important, Minor; Off last and folded #}
+                <template x-for="group in groupedChecks" :key="group.key">
+                    <div :data-check-group="group.key" class="space-y-2">
+                        <template x-if="group.foldable && filter !== 'off'">
+                            <button type="button" data-toggle-off-group @click="offOpen = !offOpen"
+                                    :aria-expanded="offOpen ? 'true' : 'false'"
+                                    class="w-full flex items-center justify-between text-xs font-black uppercase tracking-widest px-1 py-1 text-gray-500 hover:text-gray-300">
+                                <span x-text="group.label + ' (' + group.items.length + ')'"></span>
+                                <span class="normal-case font-semibold" x-text="offOpen ? 'Hide' : 'Show'"></span>
+                            </button>
+                        </template>
+                        <template x-if="!group.foldable || filter === 'off'">
+                            <div class="text-xs font-black uppercase tracking-widest px-1"
+                                 :class="group.key === 'new' ? 'text-violet-400' : (group.key === 'urgent' ? 'text-red-400' : 'text-gray-500')"
+                                 x-text="group.label + ' (' + group.items.length + ')'"></div>
+                        </template>
+
+                        <template x-if="!group.foldable || filter === 'off' || offOpen">
+                            <div class="space-y-2">
+                                <template x-for="c in group.items" :key="c.id">
+                                    <article :data-check-id="c.id"
+                                             class="bg-gray-800 border rounded-xl transition-colors"
+                                             :class="highlightedCheck === c.id ? 'border-blue-400' : 'border-gray-700'">
+                                        {# Folded row header #}
+                                        <div class="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                            <button type="button" data-check-toggle
+                                                    @click="toggleCheck(c)"
+                                                    :aria-expanded="isOpen(c.id) ? 'true' : 'false'"
+                                                    class="flex-1 min-w-0 text-left flex items-start gap-2.5 group focus:outline-none">
+                                                <svg class="w-4 h-4 mt-0.5 text-gray-500 group-hover:text-gray-300 shrink-0 transition-transform"
+                                                     :class="isOpen(c.id) ? 'rotate-90' : ''"
+                                                     fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
+                                                </svg>
+                                                <div class="min-w-0 flex-1">
+                                                    <div class="flex flex-wrap items-center gap-1.5">
+                                                        <span class="text-sm font-bold text-gray-100 break-words" x-text="c.title"></span>
+                                                        <span x-show="c.importance === 'urgent'" data-urgent-mark
+                                                              class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 shrink-0">Urgent</span>
+                                                        <span x-show="c.new && group.key !== 'new'"
+                                                              class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 shrink-0">New</span>
+                                                    </div>
+                                                    <p x-show="silentReason(c)" x-text="silentReason(c)"
+                                                       class="text-xs text-gray-400 mt-0.5"></p>
+                                                    <p x-show="c.waiting" x-text="waitingLabel(c)"
+                                                       class="text-xs text-amber-300/90 mt-0.5"></p>
+                                                </div>
+                                            </button>
+
+                                            {# Three-way mode radio group usable without unfolding #}
+                                            <div role="radiogroup" :aria-label="'Mode for ' + c.title" data-mode-group
+                                                 @click.stop
+                                                 class="inline-flex shrink-0 self-start sm:self-center bg-gray-900 border border-gray-700 rounded-lg p-0.5">
+                                                <label class="cursor-pointer">
+                                                    <input type="radio" class="sr-only" :name="'check-mode-' + c.id" value="ask"
+                                                           :checked="c.mode === 'ask'"
+                                                           :disabled="!!rowBusy[c.id]"
+                                                           @change="setMode(c, 'ask', $event)">
+                                                    <span class="chf-mode block text-xs font-bold px-3.5 py-2 sm:px-2.5 sm:py-1 rounded-md transition-colors select-none"
+                                                          :class="c.mode === 'ask' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'">Ask</span>
+                                                </label>
+                                                <template x-if="c.can_always">
+                                                    <label class="cursor-pointer">
+                                                        <input type="radio" class="sr-only" :name="'check-mode-' + c.id" value="always"
+                                                               :checked="c.mode === 'always'"
+                                                               :disabled="!!rowBusy[c.id]"
+                                                               @change="setMode(c, 'always', $event)">
+                                                        <span class="chf-mode block text-xs font-bold px-3.5 py-2 sm:px-2.5 sm:py-1 rounded-md transition-colors select-none"
+                                                              :class="c.mode === 'always' ? 'bg-teal-600 text-white' : 'text-gray-400 hover:text-gray-200'">Always</span>
+                                                    </label>
+                                                </template>
+                                                <label class="cursor-pointer">
+                                                    <input type="radio" class="sr-only" :name="'check-mode-' + c.id" value="off"
+                                                           :checked="c.mode === 'off'"
+                                                           :disabled="!!rowBusy[c.id]"
+                                                           @change="setMode(c, 'off', $event)">
+                                                    <span class="chf-mode block text-xs font-bold px-3.5 py-2 sm:px-2.5 sm:py-1 rounded-md transition-colors select-none"
+                                                          :class="c.mode === 'off' ? 'bg-gray-700 text-white' : 'text-gray-400 hover:text-gray-200'">Off</span>
+                                                </label>
+                                            </div>
+                                        </div>
+
+                                        {# Per-row message / error banner (visible folded or unfolded) #}
+                                        <template x-if="rowMessages[c.id]">
+                                            <div data-row-message :data-sticky="rowMessages[c.id].sticky ? 'true' : null"
+                                                 role="status" aria-live="polite"
+                                                 class="mx-3.5 mb-3 rounded-lg px-3 py-2 text-xs flex items-start justify-between gap-2"
+                                                 :class="rowMessages[c.id].kind === 'error'
+                                                     ? 'bg-red-500/10 border border-red-500/30 text-red-200'
+                                                     : (rowMessages[c.id].sticky
+                                                         ? 'bg-amber-500/15 border border-amber-500/40 text-amber-200'
+                                                         : 'bg-teal-500/10 border border-teal-500/30 text-teal-200')">
+                                                <div class="space-y-1 min-w-0">
+                                                    <p x-text="rowMessages[c.id].text"></p>
+                                                    <template x-if="rowMessages[c.id].needsPin">
+                                                        <p class="text-red-100/90">
+                                                            <span x-text="pinGuidance"></span>
+                                                            <button type="button" data-signin-trigger @click="openSignIn()"
+                                                                    class="ml-1.5 font-bold underline underline-offset-2 text-white hover:text-blue-200">Sign in</button>
+                                                        </p>
+                                                    </template>
+                                                </div>
+                                                <button type="button" data-dismiss-message @click="dismissRowMessage(c.id)"
+                                                        aria-label="Dismiss message"
+                                                        class="shrink-0 font-semibold text-gray-300 hover:text-white px-1.5 py-0.5 rounded">Dismiss</button>
+                                            </div>
+                                        </template>
+
+                                        {# Unfolded details — ONLY constructed in DOM when opened #}
+                                        <template x-if="isOpen(c.id)">
+                                            <div data-check-details class="border-t border-gray-700/80 px-3.5 py-3.5 space-y-4">
+                                                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                                    {# Left column: Question, why, watches, action, metadata #}
+                                                    <div class="space-y-3">
+                                                        <div>
+                                                            <p class="text-sm font-medium text-gray-100" x-text="'\u201C' + c.question + '\u201D'"></p>
+                                                            <p x-show="c.why" class="text-xs text-gray-400 mt-1" x-text="c.why"></p>
+                                                            <p x-show="!c.can_always" class="text-xs text-gray-400 italic mt-1" x-text="cannotAlwaysText"></p>
+                                                        </div>
+
+                                                        <div>
+                                                            <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500 mb-1">Watches</div>
+                                                            <ul class="space-y-1 text-xs text-gray-200 list-disc list-inside">
+                                                                <template x-for="(line, idx) in (c.watches || [])" :key="idx">
+                                                                    <li x-text="line"></li>
+                                                                </template>
+                                                                <li x-show="(Number(c.for_minutes) || 0) > 0" x-text="forMinutesLabel(c.for_minutes)"></li>
+                                                            </ul>
+                                                        </div>
+
+                                                        <template x-if="c.action">
+                                                            <div class="bg-gray-900/70 border border-gray-700/70 rounded-lg px-3 py-2">
+                                                                <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500 mb-0.5">Action</div>
+                                                                <div class="text-xs font-semibold text-gray-100" x-text="c.action.label"></div>
+                                                                <div class="text-xs text-gray-400" x-text="c.action.effect"></div>
+                                                            </div>
+                                                        </template>
+
+                                                        <div x-show="c.narrowed || c.always_by || c.always_reason" class="space-y-1 text-xs text-gray-400">
+                                                            <p x-show="c.narrowed" x-text="c.narrowed"></p>
+                                                            <p x-show="c.always_by" x-text="'Set to Always by ' + c.always_by"></p>
+                                                            <p x-show="c.always_reason" x-text="c.always_reason"></p>
+                                                        </div>
+                                                    </div>
+
+                                                    {# Right column: History test & What happened #}
+                                                    <div class="space-y-3">
+                                                        <div class="bg-gray-900/60 border border-gray-700/70 rounded-lg px-3 py-2.5 space-y-1.5">
+                                                            <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500">History test</div>
+                                                            <p class="text-xs text-gray-200" x-text="replayInfo(c).text"></p>
+                                                            <template x-if="replayInfo(c).recent.length">
+                                                                <ul class="space-y-0.5 text-[11px] text-gray-400">
+                                                                    <template x-for="(ev, idx) in replayInfo(c).recent" :key="idx">
+                                                                        <li x-text="formatRange(ev.at, ev.until)"></li>
+                                                                    </template>
+                                                                </ul>
+                                                            </template>
+                                                        </div>
+
+                                                        <div class="bg-gray-900/60 border border-gray-700/70 rounded-lg px-3 py-2.5 space-y-1.5">
+                                                            <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500">What happened</div>
+                                                            <p x-show="!(c.last && c.last.length)" class="text-xs text-gray-500 italic">Nothing yet.</p>
+                                                            <template x-if="c.last && c.last.length">
+                                                                <ul class="space-y-1.5">
+                                                                    <template x-for="(h, idx) in c.last.slice(0, 5)" :key="idx">
+                                                                        <li class="text-xs border-t border-gray-800 first:border-t-0 pt-1.5 first:pt-0 space-y-0.5">
+                                                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                                                <span class="text-gray-400" x-text="formatTs(h.opened_ts)"></span>
+                                                                                <span x-show="h.auto"
+                                                                                      class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300">Automatic</span>
+                                                                                <span x-show="!h.auto && h.answered_by" class="text-gray-200 font-semibold" x-text="h.answered_by"></span>
+                                                                                <span class="text-gray-300" x-text="answerText(h)"></span>
+                                                                            </div>
+                                                                            <div x-show="h.result" class="text-[11px] text-gray-400" x-text="h.result"></div>
+                                                                        </li>
+                                                                    </template>
+                                                                </ul>
+                                                            </template>
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {# Controls #}
+                                                <div class="border-t border-gray-700/70 pt-3.5 space-y-3">
+                                                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                                                        <label class="block">
+                                                            <span class="block text-[11px] font-semibold text-gray-400 mb-1">Importance</span>
+                                                            <select data-check-importance
+                                                                    :value="c.importance"
+                                                                    @change="setImportance(c, $event.target.value, $event)"
+                                                                    :disabled="!!rowBusy[c.id]"
+                                                                    class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                                                                <option value="urgent">Urgent</option>
+                                                                <option value="important">Important</option>
+                                                                <option value="minor">Minor</option>
+                                                            </select>
+                                                        </label>
+
+                                                        <label class="block">
+                                                            <span class="block text-[11px] font-semibold text-gray-400 mb-1">Wait (minutes)</span>
+                                                            <input type="number" min="0" max="1440" data-check-minutes
+                                                                   x-model="draftFor(c).for_minutes"
+                                                                   @input="markDraftDirty(c)"
+                                                                   :disabled="!!rowBusy[c.id]"
+                                                                   class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs text-white">
+                                                        </label>
+
+                                                        <div class="sm:col-span-2 grid grid-cols-2 gap-2">
+                                                            <label class="block">
+                                                                <span class="block text-[11px] font-semibold text-gray-400 mb-1">Only between (start)</span>
+                                                                <input type="time" data-check-between-start
+                                                                       x-model="draftFor(c).between_start"
+                                                                       @input="markDraftDirty(c)"
+                                                                       :disabled="!!rowBusy[c.id]"
+                                                                       class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-xs text-white">
+                                                            </label>
+                                                            <label class="block">
+                                                                <span class="block text-[11px] font-semibold text-gray-400 mb-1">and (end)</span>
+                                                                <input type="time" data-check-between-end
+                                                                       x-model="draftFor(c).between_end"
+                                                                       @input="markDraftDirty(c)"
+                                                                       :disabled="!!rowBusy[c.id]"
+                                                                       class="w-full bg-gray-900 border border-gray-700 rounded-lg px-2 py-1.5 text-xs text-white">
+                                                            </label>
+                                                        </div>
+                                                    </div>
+
+                                                    <div class="flex flex-wrap items-center gap-2">
+                                                        <button type="button" data-check-save @click="saveCheckDetails(c)"
+                                                                :disabled="!!rowBusy[c.id]"
+                                                                class="text-xs font-bold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50">
+                                                            Save timing
+                                                        </button>
+                                                        <button type="button" data-check-clear-hours
+                                                                x-show="c.between || draftFor(c).between_start || draftFor(c).between_end"
+                                                                @click="clearHours(c)"
+                                                                :disabled="!!rowBusy[c.id]"
+                                                                class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-300 hover:bg-gray-700 disabled:opacity-50">
+                                                            Clear hours
+                                                        </button>
+                                                        <button type="button" data-check-test @click="sendTest(c)"
+                                                                :disabled="!!rowBusy[c.id]"
+                                                                class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 hover:bg-gray-700 disabled:opacity-50">
+                                                            Send me a test question
+                                                        </button>
+
+                                                        <div class="sm:ml-auto flex flex-wrap items-center gap-2">
+                                                            <template x-if="!confirmForget[c.id]">
+                                                                <button type="button" data-check-forget
+                                                                        @click="confirmForget[c.id] = true"
+                                                                        :disabled="!!rowBusy[c.id]"
+                                                                        class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-red-900/60 text-red-400 hover:bg-red-950/60 disabled:opacity-50">
+                                                                    Forget this check
+                                                                </button>
+                                                            </template>
+                                                            <template x-if="confirmForget[c.id]">
+                                                                <div class="flex flex-wrap items-center gap-2">
+                                                                    <button type="button" data-check-forget-confirm
+                                                                            @click="forgetCheck(c)"
+                                                                            :disabled="!!rowBusy[c.id]"
+                                                                            class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-500 disabled:opacity-50">
+                                                                        Forget, and never ask again?
+                                                                    </button>
+                                                                    <button type="button" data-check-forget-cancel
+                                                                            @click="confirmForget[c.id] = false"
+                                                                            :disabled="!!rowBusy[c.id]"
+                                                                            class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-300 hover:bg-gray-700 disabled:opacity-50">
+                                                                        Cancel
+                                                                    </button>
+                                                                </div>
+                                                            </template>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </template>
+                                    </article>
+                                </template>
+                            </div>
+                        </template>
+                    </div>
+                </template>
+            </section>
+        </template>
+
+        {# 5. Places — folded with a count #}
+        <template x-if="loaded && overview.connected && (overview.places.length > 0 || (overview.settings.enabled && strip !== 'looking'))">
+            <section data-learned-places class="bg-gray-800/70 border border-gray-700 rounded-2xl">
+                <button type="button" data-toggle-places @click="placesOpen = !placesOpen"
+                        :aria-expanded="placesOpen ? 'true' : 'false'"
+                        class="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="text-sm font-bold text-gray-100">How Argyle knows a room is empty</span>
+                        <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-700 text-gray-300"
+                              x-text="overview.places.length + (overview.places.length === 1 ? ' place' : ' places')"></span>
+                    </div>
+                    <span class="text-xs font-semibold text-gray-400 shrink-0" x-text="placesOpen ? 'Hide' : 'Show'"></span>
+                </button>
+
+                <template x-if="placesOpen">
+                    <div class="border-t border-gray-700 px-4 py-4 space-y-3">
+                        <p x-show="!overview.places.length" class="text-xs text-gray-500 italic">No places learned yet.</p>
+
+                        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                            <template x-for="p in overview.places" :key="p.id">
+                                <article :data-place-id="p.id"
+                                         class="bg-gray-900/70 border border-gray-700 rounded-xl p-3.5 space-y-2.5">
+                                    {# View mode #}
+                                    <template x-if="!placeDrafts[p.id]">
+                                        <div class="space-y-2.5">
+                                            <div class="flex items-start justify-between gap-2">
+                                                <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                    <h3 class="text-sm font-bold text-gray-100" x-text="p.name"></h3>
+                                                    <span x-show="p.outdoor"
+                                                          class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-700 text-gray-300">Outdoors</span>
+                                                    <span class="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                                                          :class="p.status === 'empty'
+                                                              ? 'bg-teal-500/20 text-teal-300'
+                                                              : (p.status === 'occupied'
+                                                                  ? 'bg-amber-500/20 text-amber-300'
+                                                                  : 'bg-gray-700 text-gray-300')"
+                                                          x-text="placeStatus(p.status)"></span>
+                                                </div>
+                                                <button type="button" data-place-edit @click="startPlaceEdit(p)"
+                                                        class="shrink-0 text-xs font-bold px-2.5 py-1 rounded-lg bg-gray-800 border border-gray-700 text-gray-200 hover:bg-gray-700">
+                                                    Edit
+                                                </button>
+                                            </div>
+
+                                            <div>
+                                                <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500 mb-1">Detectors</div>
+                                                <p x-show="!(p.sources && p.sources.length)" class="text-xs text-gray-500 italic">None</p>
+                                                <ul x-show="p.sources && p.sources.length" class="space-y-1">
+                                                    <template x-for="src in p.sources" :key="src.entity_id">
+                                                        <li class="text-xs text-gray-200">
+                                                            <span class="font-semibold" x-text="src.name"></span>
+                                                            <span class="text-gray-400" x-text="' · ' + detectorKind(src.kind, src.name)"></span>
+                                                            <span x-show="!src.proven" class="block text-[11px] text-amber-300/90" x-text="unprovenText"></span>
+                                                        </li>
+                                                    </template>
+                                                </ul>
+                                            </div>
+
+                                            <div x-show="p.signs && p.signs.length">
+                                                <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500 mb-1">Signs of use</div>
+                                                <div class="flex flex-wrap gap-1">
+                                                    <template x-for="sg in p.signs" :key="sg.entity_id">
+                                                        <span class="text-[11px] px-2 py-0.5 rounded bg-gray-800 border border-gray-700 text-gray-300" x-text="sg.name"></span>
+                                                    </template>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    {# Edit mode #}
+                                    <template x-if="placeDrafts[p.id]">
+                                        <div data-place-editor class="space-y-3">
+                                            <label class="block">
+                                                <span class="block text-[11px] font-semibold text-gray-400 mb-1">Place name</span>
+                                                <input type="text" maxlength="60" data-place-name
+                                                       x-model="placeDrafts[p.id].name"
+                                                       :disabled="!!placeBusy[p.id]"
+                                                       class="w-full bg-gray-800 border border-gray-700 rounded-lg px-2.5 py-1.5 text-sm text-white">
+                                            </label>
+
+                                            <label class="flex items-center gap-2 text-xs font-semibold text-gray-200 cursor-pointer">
+                                                <input type="checkbox" data-place-outdoor
+                                                       x-model="placeDrafts[p.id].outdoor"
+                                                       :disabled="!!placeBusy[p.id]"
+                                                       class="h-4 w-4 accent-blue-500">
+                                                <span>Outdoors</span>
+                                            </label>
+
+                                            <div class="space-y-1.5">
+                                                <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500">Detectors</div>
+                                                <p x-show="!placeDrafts[p.id].sources.length" class="text-xs text-gray-500 italic">No detectors assigned.</p>
+                                                <ul class="space-y-1">
+                                                    <template x-for="src in placeDrafts[p.id].sources" :key="src.entity_id">
+                                                        <li class="flex items-center justify-between gap-2 bg-gray-800 border border-gray-700 rounded-lg px-2.5 py-1.5 text-xs">
+                                                            <div class="min-w-0">
+                                                                <span class="font-semibold text-gray-100" x-text="src.name"></span>
+                                                                <span class="text-gray-400 whitespace-nowrap" x-text="' · ' + detectorKind(src.kind, src.name)"></span>
+                                                                <span x-show="src.movedFrom" class="block text-[11px] text-amber-300"
+                                                                      x-text="src.movedFrom + ' will lose this detector'"></span>
+                                                            </div>
+                                                            <button type="button" data-remove-detector
+                                                                    @click="removePlaceDetector(p.id, src.entity_id)"
+                                                                    :disabled="!!placeBusy[p.id]"
+                                                                    class="shrink-0 text-[11px] font-bold text-red-400 hover:text-red-300 px-1.5 py-0.5">
+                                                                Remove
+                                                            </button>
+                                                        </li>
+                                                    </template>
+                                                </ul>
+
+                                                {# Add loose or movable detector #}
+                                                <div class="flex flex-col sm:flex-row gap-2 pt-1">
+                                                    <select data-add-detector-select
+                                                            x-model="placeDrafts[p.id].addId"
+                                                            :disabled="!!placeBusy[p.id]"
+                                                            aria-label="Add a detector"
+                                                            class="flex-1 min-w-0 bg-gray-800 border border-gray-700 rounded-lg px-2 py-1.5 text-xs text-white">
+                                                        <option value="">Add or move a detector…</option>
+                                                        <optgroup label="Unused detectors" x-show="placeDetectorChoices(p.id).loose.length">
+                                                            <template x-for="opt in placeDetectorChoices(p.id).loose" :key="opt.entity_id">
+                                                                <option :value="opt.entity_id" x-text="opt.name + ' (' + opt.kindLabel + ')'"></option>
+                                                            </template>
+                                                        </optgroup>
+                                                        <optgroup label="Move from another place" x-show="placeDetectorChoices(p.id).movable.length">
+                                                            <template x-for="opt in placeDetectorChoices(p.id).movable" :key="opt.entity_id">
+                                                                <option :value="opt.entity_id" x-text="opt.name + ' (' + opt.kindLabel + ') — moves from ' + opt.fromPlaceName"></option>
+                                                            </template>
+                                                        </optgroup>
+                                                    </select>
+                                                    <button type="button" data-add-detector-btn
+                                                            @click="addPlaceDetector(p.id)"
+                                                            :disabled="!!placeBusy[p.id] || !placeDrafts[p.id].addId"
+                                                            class="shrink-0 text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-200 hover:bg-gray-700 disabled:opacity-50">
+                                                        Add
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            <div class="space-y-1.5">
+                                                <div class="text-[11px] font-bold uppercase tracking-wide text-gray-500">Signs of use</div>
+                                                <p x-show="!placeDrafts[p.id].signs.length" class="text-xs text-gray-500 italic">None</p>
+                                                <div class="flex flex-wrap gap-1.5">
+                                                    <template x-for="sg in placeDrafts[p.id].signs" :key="sg.entity_id">
+                                                        <span class="inline-flex items-center gap-1.5 text-xs px-2 py-0.5 rounded bg-gray-800 border border-gray-700 text-gray-200">
+                                                            <span x-text="sg.name"></span>
+                                                            <button type="button" data-remove-sign
+                                                                    @click="removePlaceSign(p.id, sg.entity_id)"
+                                                                    :disabled="!!placeBusy[p.id]"
+                                                                    :aria-label="'Remove ' + sg.name"
+                                                                    class="text-gray-400 hover:text-red-300 font-bold">×</button>
+                                                        </span>
+                                                    </template>
+                                                </div>
+                                            </div>
+
+                                            <div class="flex flex-wrap items-center gap-2 pt-1">
+                                                <button type="button" data-place-save @click="savePlace(p.id)"
+                                                        :disabled="!!placeBusy[p.id]"
+                                                        class="text-xs font-bold px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50">
+                                                    <span x-text="placeBusy[p.id] ? 'Saving…' : 'Save place'"></span>
+                                                </button>
+                                                <button type="button" data-place-cancel @click="cancelPlaceEdit(p.id)"
+                                                        :disabled="!!placeBusy[p.id]"
+                                                        class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-800 border border-gray-700 text-gray-300 hover:bg-gray-700 disabled:opacity-50">
+                                                    Cancel
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </template>
+
+                                    {# Per-place feedback (including sticky reverted / blind notices) #}
+                                    <template x-if="placeMessages[p.id]">
+                                        <div data-place-message :data-sticky="placeMessages[p.id].sticky ? 'true' : null"
+                                             role="status" aria-live="polite"
+                                             class="rounded-lg px-3 py-2 text-xs flex items-start justify-between gap-2"
+                                             :class="placeMessages[p.id].kind === 'error'
+                                                 ? 'bg-red-500/10 border border-red-500/30 text-red-200'
+                                                 : (placeMessages[p.id].sticky
+                                                     ? 'bg-amber-500/15 border border-amber-500/40 text-amber-200'
+                                                     : 'bg-teal-500/10 border border-teal-500/30 text-teal-200')">
+                                            <div class="space-y-1 min-w-0">
+                                                <p x-text="placeMessages[p.id].text"></p>
+                                                <p x-show="placeMessages[p.id].reverted && placeMessages[p.id].reverted.length"
+                                                   x-text="'Back to Ask: ' + (placeMessages[p.id].reverted || []).join(', ')"></p>
+                                                <p x-show="placeMessages[p.id].blind && placeMessages[p.id].blind.length"
+                                                   x-text="'Now quiet: ' + (placeMessages[p.id].blind || []).join(', ')"></p>
+                                                <p x-show="placeMessages[p.id].automatic && placeMessages[p.id].automatic.length"
+                                                   x-text="'Automatic checks using this place: ' + (placeMessages[p.id].automatic || []).join(', ')"></p>
+                                                <template x-if="placeMessages[p.id].needsPin">
+                                                    <p class="text-red-100/90">
+                                                        <span x-text="pinGuidance"></span>
+                                                        <button type="button" data-signin-trigger @click="openSignIn()"
+                                                                class="ml-1.5 font-bold underline underline-offset-2 text-white hover:text-blue-200">Sign in</button>
+                                                    </p>
+                                                </template>
+                                            </div>
+                                            <button type="button" data-dismiss-place-message @click="dismissPlaceMessage(p.id)"
+                                                    aria-label="Dismiss message"
+                                                    class="shrink-0 font-semibold text-gray-300 hover:text-white px-1.5 py-0.5 rounded">Dismiss</button>
+                                        </div>
+                                    </template>
+                                </article>
+                            </template>
+                        </div>
+                    </div>
+                </template>
+            </section>
+        </template>
+    </div>
+    </template>
+</div>
+
+<script src="{{ (_up|default('')) ~ ('static/house_learned.js'|ver) }}"></script>
+<script>
+function houseLearnedPage() {
+    const HL = window.HouseLearned;
+    return {
+        loaded: false,
+        forbidden: false,
+        loadError: '',
+        pageNotice: '',
+        stripBusy: false,
+        stripError: '',
+        settingBusy: false,
+        settingError: '',
+        watchText: '',
+        watchBusy: false,
+        watchError: '',
+        filter: 'all',
+        offOpen: false,
+        placesOpen: false,
+        highlightedCheck: null,
+        openChecks: {},
+        checkDrafts: {},
+        rowBusy: {},
+        rowMessages: {},
+        confirmForget: {},
+        placeDrafts: {},
+        placeBusy: {},
+        placeMessages: {},
+        _pollTimer: null,
+        _pollBound: false,
+        _awaitedRequestId: null,
+        _loadSeq: 0,
+        _active: false,
+
+        overview: {
+            connected: false,
+            settings: { enabled: false, sensitivity: 'medium', quiet_start: '22:00', quiet_end: '06:00', adults: false },
+            started: false,
+            watcher: { running: false, last_pass_ts: null, last_error: null, unread_checks: 0 },
+            finder: { running: false, last_run_ts: null, last_error: null, rooms_done: 0, rooms_total: 0, stage: null, done: 0, total: 0, rejected: {} },
+            request: null,
+            history_days: null,
+            checks: [],
+            places: [],
+            loose_detectors: [],
+        },
+
+        // Real setting keys for settings_registry.py UI reachability audit.
+        s: {
+            house_watch_enabled: false,
+            house_watch_sensitivity: 'medium',
+            house_watch_quiet_start: '22:00',
+            house_watch_quiet_end: '06:00',
+            house_watch_adults: false,
+        },
+        _savedSettings: {
+            house_watch_enabled: false,
+            house_watch_sensitivity: 'medium',
+            house_watch_quiet_start: '22:00',
+            house_watch_quiet_end: '06:00',
+            house_watch_adults: false,
+        },
+
+        pinGuidance: HL.PIN_GUIDANCE,
+        unprovenText: HL.UNPROVEN_TEXT,
+        cannotAlwaysText: HL.CANNOT_ALWAYS_TEXT,
+        sensitivityOptions: HL.sensitivityOptions(),
+
+        base() {
+            return window.chfBase !== undefined ? window.chfBase : '';
+        },
+
+        isTabActive() {
+            if (typeof window.chfPageTab === 'function') {
+                const cur = window.chfPageTab();
+                if (cur) return cur === 'learned';
+            }
+            const host = this.$root && this.$root.closest ? this.$root.closest('[data-page-tab]') : null;
+            if (!host) return true;
+            return getComputedStyle(host).display !== 'none';
+        },
+
+        init() {
+            if (!this._pollBound) {
+                this._pollBound = true;
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible' && this._active && !this.forbidden) {
+                        this.load({ silent: this.loaded });
+                    } else {
+                        this.leave();
+                    }
+                });
+                window.addEventListener('beforeunload', () => this.stopPoll());
+            }
+            if (this.isTabActive()) {
+                this._active = true;
+                this.load();
+            }
+        },
+
+        onTab(tab) {
+            if (tab === 'learned') {
+                this._active = true;
+                if (!this.forbidden) this.load({ silent: this.loaded });
+            } else {
+                this._active = false;
+                this.leave();
+            }
+        },
+
+        get strip() { return HL.stripState(this.overview); },
+        get progress() { return HL.lookingProgress(this.overview.finder); },
+        get watchingText() { return HL.watchingCountText(this.overview.checks); },
+        get historyText() { return HL.historyDaysText(this.overview.history_days); },
+        get lastLookText() { return HL.formatTimestamp(this.overview.finder && this.overview.finder.last_run_ts); },
+
+        get filterChips() {
+            const counts = HL.filterCounts(this.overview.checks);
+            return [
+                { key: 'all', label: 'All', count: counts.all },
+                { key: 'new', label: 'New', count: counts.new },
+                { key: 'asking', label: 'Asking', count: counts.asking },
+                { key: 'always', label: 'Always', count: counts.always },
+                { key: 'off', label: 'Off', count: counts.off },
+            ];
+        },
+
+        get groupedChecks() {
+            return HL.groupChecks(this.overview.checks, this.filter);
+        },
+
+        silentReason(c) { return HL.silentReasonText(c); },
+        waitingLabel(c) { return HL.waitingText(c); },
+        forMinutesLabel(m) { return HL.forMinutesText(m); },
+        replayInfo(c) { return HL.replaySummary(c.replay); },
+        answerText(h) { return HL.answerLabel(h); },
+        placeStatus(st) { return HL.placeStatusLabel(st); },
+        detectorKind(k, name) { return HL.detectorKindLabel(k, name); },
+        formatTs(ts) { return HL.formatTimestamp(ts); },
+        formatRange(at, until) { return HL.formatIsoRange(at, until); },
+
+        isOpen(cid) { return !!this.openChecks[cid]; },
+
+        toggleCheck(c) {
+            if (this.openChecks[c.id]) {
+                delete this.openChecks[c.id];
+            } else {
+                this.openChecks[c.id] = true;
+                this.ensureDraft(c);
+            }
+            this.openChecks = { ...this.openChecks };
+        },
+
+        ensureDraft(c) {
+            if (!this.checkDrafts[c.id]) {
+                this.checkDrafts[c.id] = {
+                    for_minutes: String(c.for_minutes || 0),
+                    between_start: c.between ? (c.between.start || '') : '',
+                    between_end: c.between ? (c.between.end || '') : '',
+                    dirty: false,
+                };
+            }
+        },
+
+        resetDraft(c, overrides) {
+            this.ensureDraft(c);
+            const d = this.checkDrafts[c.id];
+            const ov = overrides || {};
+            d.for_minutes = ov.for_minutes !== undefined ? ov.for_minutes : String(c.for_minutes || 0);
+            d.between_start = ov.between_start !== undefined ? ov.between_start : (c.between ? (c.between.start || '') : '');
+            d.between_end = ov.between_end !== undefined ? ov.between_end : (c.between ? (c.between.end || '') : '');
+            d.dirty = false;
+        },
+
+        draftFor(c) {
+            this.ensureDraft(c);
+            return this.checkDrafts[c.id];
+        },
+
+        markDraftDirty(c) {
+            this.ensureDraft(c);
+            this.checkDrafts[c.id].dirty = true;
+        },
+
+        syncSettingsFromOverview(settings) {
+            const src = settings || {};
+            const next = {
+                house_watch_enabled: !!src.enabled,
+                house_watch_sensitivity: src.sensitivity || 'medium',
+                house_watch_quiet_start: src.quiet_start || '22:00',
+                house_watch_quiet_end: src.quiet_end || '06:00',
+                house_watch_adults: !!src.adults,
+            };
+            // A field somebody is changing keeps what they typed.
+            const kept = {};
+            for (const key of Object.keys(next)) {
+                kept[key] = this.s[key] !== this._savedSettings[key] ? this.s[key] : next[key];
+            }
+            this.s = kept;
+            this._savedSettings = { ...next };
+        },
+
+        leave() {
+            this.stopPoll();
+            // A reply still on its way belongs to a page nobody is looking at.
+            this._loadSeq += 1;
+        },
+
+        stopPoll() {
+            if (this._pollTimer) {
+                clearTimeout(this._pollTimer);
+                this._pollTimer = null;
+            }
+        },
+
+        schedulePoll() {
+            this.stopPoll();
+            if (!this._active || this.forbidden || document.visibilityState !== 'visible') return;
+            const ms = HL.pollIntervalMs(this.overview);
+            this._pollTimer = setTimeout(() => {
+                if (!this._active || this.forbidden || document.visibilityState !== 'visible') return;
+                this.load({ silent: true });
+            }, ms);
+        },
+
+        async load(opts) {
+            const silent = !!(opts && opts.silent);
+            if (!silent) this.loadError = '';
+            // A slow poll must not land on top of a newer answer.
+            const seq = ++this._loadSeq;
+            try {
+                const r = await fetch(this.base() + 'api/house-watch');
+                const data = await r.json().catch(() => ({}));
+                if (seq !== this._loadSeq) return;
+                if (r.status === 403) {
+                    this.forbidden = true;
+                    this.loaded = false;
+                    this.stopPoll();
+                    return;
+                }
+                if (!r.ok) {
+                    if (!silent) this.loadError = data.detail || 'Could not load house watching.';
+                    this.schedulePoll();
+                    return;
+                }
+                this.forbidden = false;
+                this.overview = {
+                    ...this.overview,
+                    ...data,
+                    checks: Array.isArray(data.checks) ? data.checks : [],
+                    places: Array.isArray(data.places) ? data.places : [],
+                    loose_detectors: Array.isArray(data.loose_detectors) ? data.loose_detectors : [],
+                };
+                if (!this.settingBusy) this.syncSettingsFromOverview(this.overview.settings);
+                // Refresh non-dirty check drafts; never touch dirty check drafts or active place edits.
+                for (const c of this.overview.checks) {
+                    if (this.checkDrafts[c.id] && !this.checkDrafts[c.id].dirty) {
+                        this.resetDraft(c);
+                    }
+                }
+                this.loaded = true;
+                this.loadError = '';
+                this.maybeJumpToRequest();
+                this.schedulePoll();
+            } catch (e) {
+                if (seq !== this._loadSeq) return;
+                if (!silent) this.loadError = 'Could not reach the server.';
+                this.schedulePoll();
+            }
+        },
+
+        maybeJumpToRequest() {
+            const req = this.overview.request;
+            if (!req || !this._active || document.visibilityState !== 'visible') return;
+            // Only an answer this page was waiting for moves it: a request
+            // finished last week must not scroll every later visit.
+            if (req.state === 'looking') { this._awaitedRequestId = req.id; return; }
+            if (req.state !== 'done' || !req.check_id || this._awaitedRequestId !== req.id) return;
+            const found = (this.overview.checks || []).find(c => c.id === req.check_id);
+            if (!found) return;
+            this._awaitedRequestId = null;
+            this.jumpToCheck(req.check_id);
+        },
+
+        jumpToCheck(checkId) {
+            const target = (this.overview.checks || []).find(c => c.id === checkId);
+            if (!target) return;
+            this.filter = 'all';
+            if (target.mode === 'off' && !target.new) this.offOpen = true;
+            this.openChecks = { ...this.openChecks, [checkId]: true };
+            this.ensureDraft(target);
+            this.highlightedCheck = checkId;
+            this.$nextTick(() => {
+                const el = this.$root.querySelector('[data-check-id="' + CSS.escape(checkId) + '"]');
+                if (el && typeof el.scrollIntoView === 'function') {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            });
+            setTimeout(() => {
+                if (this.highlightedCheck === checkId) this.highlightedCheck = null;
+            }, 3500);
+        },
+
+        openSignIn() {
+            if (window.__chfAdminGate) {
+                window.__chfAdminGate.error = '';
+                window.__chfAdminGate.state = 'sign-in';
+                return;
+            }
+            window.location.href = this.base() + 'app';
+        },
+
+        async postJson(path, body) {
+            const r = await fetch(this.base() + path, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: body === undefined ? '{}' : JSON.stringify(body),
+            });
+            const data = await r.json().catch(() => ({}));
+            return { ok: r.ok, status: r.status, data };
+        },
+
+        async turnOn() {
+            this.stripBusy = true;
+            this.stripError = '';
+            try {
+                const res = await this.postJson('api/house-watch/settings', { enabled: true });
+                if (!res.ok) {
+                    this.stripError = HL.parseError(res.status, res.data, 'Could not turn this on.').detail;
+                    return;
+                }
+                await this.load({ silent: true });
+            } catch (e) {
+                this.stripError = 'Could not reach the server.';
+            } finally {
+                this.stripBusy = false;
+            }
+        },
+
+        async startWatching() {
+            this.stripBusy = true;
+            this.stripError = '';
+            try {
+                const res = await this.postJson('api/house-watch/start', {});
+                if (!res.ok) {
+                    this.stripError = HL.parseError(res.status, res.data, 'Could not start watching.').detail;
+                    return;
+                }
+                await this.load({ silent: true });
+            } catch (e) {
+                this.stripError = 'Could not reach the server.';
+            } finally {
+                this.stripBusy = false;
+            }
+        },
+
+        async lookAgain() {
+            this.stripBusy = true;
+            this.stripError = '';
+            try {
+                const res = await this.postJson('api/house-watch/look', {});
+                if (!res.ok) {
+                    this.stripError = HL.parseError(res.status, res.data, 'Could not start looking.').detail;
+                    return;
+                }
+                this.overview.finder = { ...this.overview.finder, running: true };
+                await this.load({ silent: true });
+            } catch (e) {
+                this.stripError = 'Could not reach the server.';
+            } finally {
+                this.stripBusy = false;
+            }
+        },
+
+        async submitWatchFor() {
+            this.watchError = '';
+            const built = HL.watchForPayload(this.watchText);
+            if (built.error) {
+                this.watchError = built.error;
+                return;
+            }
+            this.watchBusy = true;
+            try {
+                const res = await this.postJson('api/house-watch/watch-for', built.body);
+                if (!res.ok) {
+                    this.watchError = HL.parseError(res.status, res.data, 'Could not start that request.').detail;
+                    return;
+                }
+                this.watchText = '';
+                this.overview.request = res.data;
+                this._awaitedRequestId = res.data.id;
+                this.schedulePoll();
+            } catch (e) {
+                this.watchError = 'Could not reach the server.';
+            } finally {
+                this.watchBusy = false;
+            }
+        },
+
+        setRowMessage(cid, msg) {
+            this.rowMessages = { ...this.rowMessages, [cid]: msg };
+        },
+
+        dismissRowMessage(cid) {
+            const copy = { ...this.rowMessages };
+            delete copy[cid];
+            this.rowMessages = copy;
+        },
+
+        async setMode(c, nextMode, ev) {
+            if (nextMode === c.mode) return;
+            const prevMode = c.mode;
+            this.rowBusy = { ...this.rowBusy, [c.id]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/checks/' + encodeURIComponent(c.id),
+                    HL.checkModePayload(nextMode)
+                );
+                if (!res.ok) {
+                    // Revert radio selection immediately back to the saved mode.
+                    if (ev && ev.target) ev.target.checked = false;
+                    const err = HL.parseError(res.status, res.data, 'Could not change mode.');
+                    this.setRowMessage(c.id, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    if (err.conflict) await this.load({ silent: true });
+                    return;
+                }
+                const sticky = HL.isStickyCheckReply(prevMode, nextMode, res.data);
+                this.setRowMessage(c.id, {
+                    kind: 'ok',
+                    text: res.data.message || 'Check updated.',
+                    needsPin: false,
+                    sticky,
+                });
+                await this.load({ silent: true });
+            } catch (e) {
+                if (ev && ev.target) ev.target.checked = false;
+                this.setRowMessage(c.id, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } finally {
+                const b = { ...this.rowBusy };
+                delete b[c.id];
+                this.rowBusy = b;
+                // Show what is saved now, which a conflict may just have changed.
+                this.$nextTick(() => {
+                    const now = (this.overview.checks || []).find(x => x.id === c.id);
+                    if (now) this.syncRadioForCheck(c.id, now.mode);
+                });
+            }
+        },
+
+        syncRadioForCheck(cid, mode) {
+            const group = this.$root && this.$root.querySelector(
+                '[data-check-id="' + CSS.escape(cid) + '"] [data-mode-group]'
+            );
+            if (!group) return;
+            group.querySelectorAll('input[type="radio"]').forEach(inp => {
+                inp.checked = inp.value === mode;
+            });
+        },
+
+        async setImportance(c, nextImportance, ev) {
+            if (nextImportance === c.importance) return;
+            const prevImportance = c.importance;
+            this.rowBusy = { ...this.rowBusy, [c.id]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/checks/' + encodeURIComponent(c.id),
+                    { importance: nextImportance }
+                );
+                if (!res.ok) {
+                    if (ev && ev.target) ev.target.value = prevImportance;
+                    const err = HL.parseError(res.status, res.data, 'Could not change importance.');
+                    this.setRowMessage(c.id, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    if (err.conflict) await this.load({ silent: true });
+                    return;
+                }
+                const sticky = HL.isStickyCheckReply(c.mode, undefined, res.data);
+                this.setRowMessage(c.id, {
+                    kind: 'ok',
+                    text: res.data.message || 'Check updated.',
+                    needsPin: false,
+                    sticky,
+                });
+                await this.load({ silent: true });
+            } catch (e) {
+                if (ev && ev.target) ev.target.value = prevImportance;
+                this.setRowMessage(c.id, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } finally {
+                const b = { ...this.rowBusy };
+                delete b[c.id];
+                this.rowBusy = b;
+            }
+        },
+
+        async saveCheckDetails(c) {
+            const draft = this.draftFor(c);
+            const built = HL.checkEditPayload(draft, c);
+            if (built.error) {
+                this.setRowMessage(c.id, { kind: 'error', text: built.error, needsPin: false, sticky: false });
+                return;
+            }
+            if (!built.body) return;
+            const prevMode = c.mode;
+            this.rowBusy = { ...this.rowBusy, [c.id]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/checks/' + encodeURIComponent(c.id),
+                    built.body
+                );
+                if (!res.ok) {
+                    const err = HL.parseError(res.status, res.data, 'Could not save check.');
+                    this.setRowMessage(c.id, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    this.resetDraft(c);
+                    if (err.conflict) await this.load({ silent: true });
+                    return;
+                }
+                const sticky = HL.isStickyCheckReply(prevMode, undefined, res.data);
+                this.checkDrafts[c.id].dirty = false;
+                this.setRowMessage(c.id, {
+                    kind: 'ok',
+                    text: res.data.message || 'Check updated.',
+                    needsPin: false,
+                    sticky,
+                });
+                await this.load({ silent: true });
+            } catch (e) {
+                this.setRowMessage(c.id, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+                this.resetDraft(c);
+            } finally {
+                const b = { ...this.rowBusy };
+                delete b[c.id];
+                this.rowBusy = b;
+            }
+        },
+
+        async clearHours(c) {
+            if (!c.between) {
+                this.resetDraft(c, { between_start: '', between_end: '' });
+                return;
+            }
+            const prevMode = c.mode;
+            this.rowBusy = { ...this.rowBusy, [c.id]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/checks/' + encodeURIComponent(c.id),
+                    HL.clearHoursPayload()
+                );
+                if (!res.ok) {
+                    const err = HL.parseError(res.status, res.data, 'Could not clear hours.');
+                    this.setRowMessage(c.id, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    if (err.conflict) await this.load({ silent: true });
+                    return;
+                }
+                const sticky = HL.isStickyCheckReply(prevMode, undefined, res.data);
+                this.resetDraft(c, { between_start: '', between_end: '' });
+                this.setRowMessage(c.id, {
+                    kind: 'ok',
+                    text: res.data.message || 'Check updated.',
+                    needsPin: false,
+                    sticky,
+                });
+                await this.load({ silent: true });
+            } catch (e) {
+                this.setRowMessage(c.id, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } finally {
+                const b = { ...this.rowBusy };
+                delete b[c.id];
+                this.rowBusy = b;
+            }
+        },
+
+        async sendTest(c) {
+            this.rowBusy = { ...this.rowBusy, [c.id]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/checks/' + encodeURIComponent(c.id) + '/test',
+                    {}
+                );
+                if (!res.ok) {
+                    const err = HL.parseError(res.status, res.data, 'Could not send a test question.');
+                    this.setRowMessage(c.id, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    return;
+                }
+                this.setRowMessage(c.id, {
+                    kind: 'ok',
+                    text: res.data.message || 'Test question sent.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } catch (e) {
+                this.setRowMessage(c.id, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } finally {
+                const b = { ...this.rowBusy };
+                delete b[c.id];
+                this.rowBusy = b;
+            }
+        },
+
+        async forgetCheck(c) {
+            this.rowBusy = { ...this.rowBusy, [c.id]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/checks/' + encodeURIComponent(c.id) + '/forget',
+                    {}
+                );
+                if (!res.ok) {
+                    this.confirmForget[c.id] = false;
+                    const err = HL.parseError(res.status, res.data, 'Could not forget this check.');
+                    this.setRowMessage(c.id, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    if (err.conflict) await this.load({ silent: true });
+                    return;
+                }
+                delete this.confirmForget[c.id];
+                delete this.openChecks[c.id];
+                delete this.checkDrafts[c.id];
+                this.dismissRowMessage(c.id);
+                this.pageNotice = res.data.message || 'This check is retired.';
+                await this.load({ silent: true });
+            } catch (e) {
+                this.confirmForget[c.id] = false;
+                this.setRowMessage(c.id, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } finally {
+                const b = { ...this.rowBusy };
+                delete b[c.id];
+                this.rowBusy = b;
+            }
+        },
+
+        // --- Places ---------------------------------------------------------
+
+        startPlaceEdit(p) {
+            this.placeDrafts = {
+                ...this.placeDrafts,
+                [p.id]: {
+                    name: p.name || '',
+                    outdoor: !!p.outdoor,
+                    sources: (p.sources || []).map(s => ({ ...s, movedFrom: null })),
+                    signs: (p.signs || []).map(sg => ({ ...sg })),
+                    addId: '',
+                },
+            };
+        },
+
+        cancelPlaceEdit(pid) {
+            const copy = { ...this.placeDrafts };
+            delete copy[pid];
+            this.placeDrafts = copy;
+        },
+
+        placeDetectorChoices(pid) {
+            const draft = this.placeDrafts[pid];
+            const currentIds = draft ? draft.sources.map(s => s.entity_id) : [];
+            return HL.detectorOptions(this.overview.places, this.overview.loose_detectors, pid, currentIds);
+        },
+
+        addPlaceDetector(pid) {
+            const draft = this.placeDrafts[pid];
+            if (!draft || !draft.addId) return;
+            const choices = this.placeDetectorChoices(pid);
+            const hit = choices.loose.find(o => o.entity_id === draft.addId)
+                || choices.movable.find(o => o.entity_id === draft.addId);
+            if (!hit) return;
+            draft.sources.push({
+                entity_id: hit.entity_id,
+                name: hit.name,
+                kind: hit.kind,
+                proven: false,
+                movedFrom: hit.fromPlaceName || null,
+            });
+            draft.addId = '';
+        },
+
+        removePlaceDetector(pid, entityId) {
+            const draft = this.placeDrafts[pid];
+            if (!draft) return;
+            draft.sources = draft.sources.filter(s => s.entity_id !== entityId);
+        },
+
+        removePlaceSign(pid, entityId) {
+            const draft = this.placeDrafts[pid];
+            if (!draft) return;
+            draft.signs = draft.signs.filter(s => s.entity_id !== entityId);
+        },
+
+        setPlaceMessage(pid, msg) {
+            this.placeMessages = { ...this.placeMessages, [pid]: msg };
+        },
+
+        dismissPlaceMessage(pid) {
+            const copy = { ...this.placeMessages };
+            delete copy[pid];
+            this.placeMessages = copy;
+        },
+
+        async savePlace(pid) {
+            const draft = this.placeDrafts[pid];
+            if (!draft) return;
+            const built = HL.placeEditPayload(draft);
+            if (built.error) {
+                this.setPlaceMessage(pid, { kind: 'error', text: built.error, sticky: false, needsPin: false });
+                return;
+            }
+            this.placeBusy = { ...this.placeBusy, [pid]: true };
+            try {
+                const res = await this.postJson(
+                    'api/house-watch/places/' + encodeURIComponent(pid),
+                    built.body
+                );
+                if (!res.ok) {
+                    const err = HL.parseError(res.status, res.data, 'Could not save place.');
+                    this.setPlaceMessage(pid, {
+                        kind: 'error',
+                        text: err.detail,
+                        needsPin: err.needsPin,
+                        sticky: false,
+                    });
+                    if (err.conflict) {
+                        this.cancelPlaceEdit(pid);
+                        await this.load({ silent: true });
+                    }
+                    return;
+                }
+                const notice = HL.placeReplyNotices(res.data);
+                this.cancelPlaceEdit(pid);
+                this.setPlaceMessage(pid, {
+                    kind: 'ok',
+                    text: notice.message,
+                    reverted: notice.reverted,
+                    blind: notice.blind,
+                    automatic: notice.automatic,
+                    sticky: notice.sticky,
+                    needsPin: false,
+                });
+                await this.load({ silent: true });
+            } catch (e) {
+                this.setPlaceMessage(pid, {
+                    kind: 'error',
+                    text: 'Could not reach the server.',
+                    needsPin: false,
+                    sticky: false,
+                });
+            } finally {
+                const b = { ...this.placeBusy };
+                delete b[pid];
+                this.placeBusy = b;
+            }
+        },
+
+        // --- Settings drawer ------------------------------------------------
+
+        async saveSetting(group) {
+            this.settingError = '';
+            let partial = {};
+            if (group === 'enabled') partial = { enabled: !!this.s.house_watch_enabled };
+            else if (group === 'sensitivity') partial = { sensitivity: this.s.house_watch_sensitivity };
+            else if (group === 'quiet') partial = {
+                quiet_start: this.s.house_watch_quiet_start,
+                quiet_end: this.s.house_watch_quiet_end,
+            };
+            else if (group === 'adults') partial = { adults: !!this.s.house_watch_adults };
+            else partial = this.s;
+
+            const body = HL.settingsPayload(partial);
+            this.settingBusy = true;
+            if (typeof window.chfSettingsSaving === 'function') window.chfSettingsSaving();
+            try {
+                const res = await this.postJson('api/house-watch/settings', body);
+                if (!res.ok) {
+                    const err = HL.parseError(res.status, res.data, 'Could not save that just now.');
+                    this.s = { ...this._savedSettings };
+                    this.settingError = err.detail + (err.needsPin ? ' ' + this.pinGuidance : '');
+                    if (typeof window.chfSettingsSaved === 'function') window.chfSettingsSaved(false, err.detail);
+                    return;
+                }
+                for (const key of Object.keys(body)) this._savedSettings['house_watch_' + key] = this.s['house_watch_' + key];
+                if (res.data && res.data.settings) {
+                    this.syncSettingsFromOverview(res.data.settings);
+                }
+                if (typeof window.chfSettingsSaved === 'function') window.chfSettingsSaved(true);
+                await this.load({ silent: true });
+            } catch (e) {
+                this.s = { ...this._savedSettings };
+                this.settingError = 'Could not save that just now.';
+                if (typeof window.chfSettingsSaved === 'function') {
+                    window.chfSettingsSaved(false, 'Could not save that just now.');
+                }
+            } finally {
+                this.settingBusy = false;
+            }
+        },
+    };
+}
+</script>
+{%- endif -%}

@@ -1530,6 +1530,45 @@ def get_assist_coverage(target_date: str = None) -> Dict[str, Any]:
             "message": "Covered by outside hands:\n" + "\n".join(lines)}
 
 
+HOUSE_WATCH_DESCRIPTION = (
+    'Manage ongoing checks Argyle has learned about the house: tell me if the garage is left open, '
+    'stop asking about the pool lights, what are you watching, or just do that every time. '
+    'Use house for one-off device commands and questions about the state now. Actions: list, watch_for (text), set_mode (check and mode), '
+    'forget (check), answer (ask and answer). Check and ask accept an id or title words. '
+    'Choosing always or forget requires the person to have explicitly said so. Parents manage checks; '
+    'included adults may answer their questions. Never available to missions.')
+HOUSE_WATCH_SCHEMA = {'type': 'object', 'properties': {
+    'action': {'type': 'string', 'enum': ['list','watch_for','set_mode','forget','answer']},
+    **{k: {'type':'string'} for k in ('text','check','ask','mode','answer')}}, 'required':['action']}
+
+
+def house_watch(action='list', text='', check='', ask='', mode='', answer='',
+                acting_member=None, voice_context=None, source=None, focus_key=None, spoken=False,
+                proven=False):
+    from services import control_rules, house_learned as learned
+    args = dict(action=action,text=text,check=check,ask=ask,mode=mode,answer=answer)
+    if _mission_context.get() is not None:
+        return {'status':'refused','message':'House watching never runs from a mission.'}
+    who = control_rules.who_from_agent(acting_member,voice_context,source,proven)
+    try:
+        learned.person(who,action=='answer')
+        from services import subjects
+        humans=subjects.channel_humans(focus_key) if focus_key else None
+        shared=humans is not None and not (humans and all(m and m.get('role')=='parent' for m in humans))
+        if shared and action=='list':
+            return {'status':'ok','message':'Your checks are on the Learned page.'}
+        result=learned.tool(who,args)
+        if shared:
+            return {'status':'ok','message':'Choose the check on the Learned page.' if result.get('matches') else result.get('message','Your checks are on the Learned page.')}
+        return {'status':'ok', **result}
+    except learned.Refusal as error:
+        if error.status == 403:
+            detail = 'Ask me that in the app on your own phone.' if who.place == 'panel' else error.detail
+            needs = error.needs or ('identify' if source == 'voice' and not who.member_id else None)
+            return control_rules.agent_refusal(control_rules.Decision(False,needs,(),detail),who,'house_watch',args,source)
+        return {'status':'error','message':error.detail}
+
+
 def house(action='', query='', entity_id='', domain='', service='', data=None,
           hours=24, app='', acting_member=None, voice_context=None, source=None,
           focus_key=None, spoken=False, proven=False, device_id=None):
@@ -5529,6 +5568,7 @@ def get_available_tools() -> List[Dict]:
     Returns the JSON schemas for the tools available to the Gemma router.
     """
     return [
+        {'name': 'house_watch', 'description': HOUSE_WATCH_DESCRIPTION, 'parameters': HOUSE_WATCH_SCHEMA},
         {
             "name": "add_trip_accommodation",
             "description": "Add a hotel or other stay to a trip. Parent/adult only.",
@@ -8627,6 +8667,7 @@ class HouseDesignTool(BaseModel):
 
 # A unified schema registry
 TOOL_SCHEMAS = {
+    'house_watch': {'description': HOUSE_WATCH_DESCRIPTION, **HOUSE_WATCH_SCHEMA},
     'house_design': HouseDesignTool.model_json_schema(),
     "answer_occasion_question": AnswerOccasionQuestionTool.model_json_schema(),
     "stamp_occasion_template": StampOccasionTemplateTool.model_json_schema(),
@@ -11325,6 +11366,7 @@ def handle_propose_program(args: dict, actor=None, focus_key=None) -> dict:
 
 
 TOOL_HANDLERS = {
+    'house_watch': lambda args, actor=None: house_watch(**args, acting_member=actor),
     'house_design': handle_house_design,
     'house': handle_house,
     'memory': handle_memory,

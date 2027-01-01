@@ -125,6 +125,7 @@
     <script defer src="{{ 'static/pwa_built_card.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_fun.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_card_mounts.js'|ver }}"></script>
+    <script defer src="{{ 'static/pwa_house_ask.js'|ver }}"></script>
     <script defer src="{{ 'static/pwa_home.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/argyle_orb.css'|ver }}">
     <script type="importmap">
@@ -4706,11 +4707,13 @@
 
         // Verify identity (PIN when set) and mint a device token. Returns the
         // token, or null if the user backed out.
-        async function ensureMemberAuth(member) {
+        // `again` asks for the PIN even with a session in hand: some actions want
+        // proof, and a session made before the PIN was set carries none.
+        async function ensureMemberAuth(member, again = false) {
             if (!member) return 'no-member';
             const storedFor = localStorage.getItem('chauffeur_member_token_for');
             const stored = localStorage.getItem('chauffeur_member_token');
-            if (stored && storedFor === member.id) return stored;
+            if (stored && storedFor === member.id && !again) return stored;
             let pin = null;
             while (true) {
                 if (member.has_pin) {
@@ -4724,7 +4727,13 @@
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ pin: pin })
                     });
-                    if (res.status === 403) { showGlobalAlert('Wrong PIN'); continue; }
+                    if (res.status === 403) {
+                        const refusal = await res.json();
+                        const reason = typeof refusal.detail === 'string' ? refusal.detail : 'Could not verify this device.';
+                        showGlobalAlert(reason);
+                        if (reason === 'Wrong PIN') continue;
+                        return null;
+                    }
                     if (res.status === 429) { showGlobalAlert('Too many tries — wait a moment'); return null; }
                     if (!res.ok) return null;
                     const data = await res.json();
@@ -4746,6 +4755,14 @@
                     return null;
                 }
             }
+        }
+
+        // True when this person has just proved themselves with their PIN.
+        async function pwaProveMember() {
+            const member = membersData.find(m => m.id === selectedMemberId);
+            const proven = !!(member && member.has_pin && await ensureMemberAuth(member, true));
+            if (proven) await mirrorTokenToServiceWorker();
+            return proven;
         }
 
         // First-run offer: OK = set the PIN, Skip = proceed without one (and

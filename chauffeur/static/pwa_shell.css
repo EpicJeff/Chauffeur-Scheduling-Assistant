@@ -3973,3 +3973,15 @@ html[data-audience="adult"] #pwa-fun-overlay .pwa-sheet[data-pwa-skin] {
   line-height: 1.4;
   color: var(--fun-muted);
 }
+
+/* House question: the meal title and summary action vocabulary. */
+.ah-house-question { margin-block: 16px; }
+.ah-house-question-text { font-size: 20px; line-height: 1.5; color: var(--pwa-ink); }
+.ah-house-answer { display: flex; flex-direction: column; width: 100%; min-height: 44px; padding: 12px 16px; margin-block: 8px; border-radius: var(--pwa-radius); background: var(--pwa-msg-soft); color: var(--pwa-ink); text-align: left; }
+.ah-house-answer-primary { background: var(--pwa-ink); color: var(--pwa-card-raised); }
+.ah-house-mark { display: inline-block; margin-bottom: 8px; }
+.ah-house-mark:empty { display: none; }
+.ah-house-effect { font-size: 14px; opacity: .8; }
+.ah-house-answer:disabled { opacity: .6; }
+.ah-house-status { margin-top: 12px; color: var(--pwa-msg-muted); }
+.ah-house-status:empty { display: none; }

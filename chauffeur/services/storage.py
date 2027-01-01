@@ -561,6 +561,9 @@ with db_lock:
     asks_table = db.table('asks')
     mind_noticings_table = db.table('mind_noticings')
     mind_insights_table = db.table('mind_insights')
+    house_checks_table = db.table('house_checks')
+    house_asks_table = db.table('house_asks')
+    house_places_table = db.table('house_places')
     kept_cards_table = db.table('kept_cards')
     lookups_table = db.table('lookups')
     finds_table = db.table('finds')
@@ -3500,6 +3503,149 @@ def prune_mind(insights_before_ts: float, noticings_before_ts: float = None) -> 
                 mind_insights_table.remove(Query().id == r['id'])
                 doomed += 1
     return doomed
+
+# --- House watcher: independent copies, including nested conditions/context. ---
+
+_house_indexes = set()
+
+
+def _house_index(table, field):
+    """Index the house's fixed lookup fields on SQLite; TinyDB needs no DDL."""
+    key = (table, field)
+    if key not in _house_indexes and hasattr(table, '_conn'):
+        table._conn().execute(
+            f'CREATE INDEX IF NOT EXISTS "idx_{table.name}_{field}" '
+            f'ON "{table.name}" (json_extract(data, \'$.{field}\'))')
+        _house_indexes.add(key)
+
+
+def _house_rows(table):
+    import copy
+    with db_lock:
+        return copy.deepcopy([dict(r) for r in table.all()])
+
+
+def _house_find(table, field, value):
+    import copy
+    if value is None:
+        return None
+    with db_lock:
+        _house_index(table, field)
+        rows = table.search(Query()[field] == value)
+        return copy.deepcopy(dict(rows[0])) if rows else None
+
+
+def get_house_device(entity_id):
+    return _house_find(db.table('house_devices'), 'id', entity_id)
+
+
+def get_house_devices():
+    return _house_rows(db.table('house_devices'))
+
+
+def save_house_device(data):
+    return _house_put(db.table('house_devices'), data)
+
+
+def get_house_presence(member_id):
+    return _house_find(db.table('house_presence'), 'id', member_id)
+
+
+def save_house_presence(data):
+    return _house_put(db.table('house_presence'), data)
+
+def _house_put(table, data):
+    import copy
+    import uuid
+    row = copy.deepcopy(data)
+    row.setdefault('id', uuid.uuid4().hex)
+    with db_lock:
+        deletion.check()
+        _house_index(table, 'id')
+        table.upsert(row, Query().id == row['id'])
+    return row['id']
+
+def get_house_checks():
+    return _house_rows(house_checks_table)
+
+def get_house_check(check_id):
+    return _house_find(house_checks_table, 'id', check_id)
+
+def save_house_check(data):
+    return _house_put(house_checks_table, data)
+
+def add_house_check(data):
+    return save_house_check({'created_ts': time.time(), 'changed_ts': time.time(),
+                             'mode': 'ask', 'retired': False, 'episode': None,
+                             'always_by': None, **data})
+
+def get_house_check_by_identity(identity):
+    return _house_find(house_checks_table, 'identity', identity)
+
+def update_house_check(check_id, fields):
+    with db_lock:
+        row = get_house_check(check_id)
+        if row is None:
+            return False
+        save_house_check({**row, **fields})
+        return True
+
+def get_house_asks():
+    return _house_rows(house_asks_table)
+
+def get_house_ask(ask_id):
+    return _house_find(house_asks_table, 'id', ask_id)
+
+def save_house_ask(data):
+    return _house_put(house_asks_table, data)
+
+def add_house_ask(data):
+    return save_house_ask({'opened_ts': time.time(), 'state': 'open', 'result': None, **data})
+
+def update_house_ask(ask_id, fields):
+    with db_lock:
+        row = get_house_ask(ask_id)
+        if row is None:
+            return False
+        save_house_ask({**row, **fields})
+        return True
+
+def transition_house_ask(ask_id, expected_states, fields):
+    """Change an ask only while it is still in an expected state."""
+    with db_lock:
+        row = get_house_ask(ask_id)
+        if row is None or row.get('state') not in expected_states:
+            return False
+        save_house_ask({**row, **fields})
+        return True
+
+
+def get_house_places():
+    return _house_rows(house_places_table)
+
+def save_house_place(data):
+    return _house_put(house_places_table, data)
+
+def get_house_place(place_id):
+    return _house_find(house_places_table, 'id', place_id)
+
+def update_house_place(place_id, fields):
+    with db_lock:
+        row = get_house_place(place_id)
+        if row is None:
+            return False
+        save_house_place({**row, **fields})
+        return True
+
+def prune_house_asks(before):
+    with db_lock:
+        ids = [r['id'] for r in get_house_asks()
+               if r.get('state') != 'open' and (r.get('result') or
+                   r.get('state') in ('ended', 'failed', 'silent') or
+                   r.get('answer') in ('not_now', 'never'))
+               and r.get('opened_ts', 0) < before]
+        deletion.check()
+        return len(house_asks_table.remove(Query().id.one_of(ids))) if ids else 0
 
 # --- Missions (engine arc) ---
 

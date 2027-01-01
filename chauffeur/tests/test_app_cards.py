@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 from services import app_cards  # noqa: E402
 
 EXPECTED = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
-            'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal', 'fun']
+            'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal', 'house_ask', 'fun']
 
 
 def refused(card, params, needle):

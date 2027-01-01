@@ -27,6 +27,93 @@ NAMES.append('twin-grade-marks-close')
 
 
 class DemoCaptureTests(unittest.TestCase):
+    def test_house_watch_seed_routes_and_capture_contract(self):
+        code = r'''
+from tools.demo_capture import isolated_data
+from tools.demo_seed import seed, seed_house_watch
+with isolated_data():
+    data, fake = seed()
+    sample = seed_house_watch(fake)
+    from services import storage
+    import main
+    from fastapi.testclient import TestClient
+    client = TestClient(main.app)
+    token = storage.create_member_token('avery', proof='password', minted_on='personal')
+    headers = {'X-Member-Token': token}
+    r = client.get('/api/house-watch', headers=headers)
+    assert r.status_code == 200, r.text
+    page = r.json()
+    assert len(page['checks']) == 8
+    assert {c['importance'] for c in page['checks']} == {'urgent','important','minor'}
+    assert sum(c['new'] for c in page['checks']) == 1
+    assert sum(c['mode']=='always' for c in page['checks']) == 1
+    off = next(c for c in page['checks'] if c['mode']=='off')
+    assert off['replay']['status']=='frequent' and 'often' in off['replay']['reason']
+    assert any(c['source']=='hazard' and 'leak' in c['title'] for c in page['checks'])
+    assert len(page['places']) == 3 and all(p['sources'][0]['proven'] for p in page['places'])
+    assert {s['kind'] for p in page['places'] for s in p['sources']} == {'motion','presence'}
+    assert 'camera.demo_house_porch' in fake.states
+    garage = next(c for c in page['checks'] if c['id']==sample['check_id'])
+    assert len(garage['last'])==4 and {'Avery','Jordan'} <= {a['answered_by'] for a in garage['last']}
+    asks=client.get('/api/house-watch/asks',headers=headers).json()['asks']
+    opened=[a for a in asks if a['state']=='open']
+    assert len(opened)==1 and opened[0]['id']==sample['ask_id']
+    assert 'Demo garage' in opened[0]['text'] and opened[0]['importance']=='urgent'
+    assert [b['answer'] for b in opened[0]['buttons']]==['do','always','not_now','never']
+    assert all('Demo' in c['title'] for c in page['checks'])
+print('house watch routes seeded')
+'''
+        r = subprocess.run([sys.executable, '-B', '-c', code], cwd=ROOT,
+                           text=True, capture_output=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout+r.stderr)
+        sys.path.insert(0, str(ROOT))
+        from tools import demo_capture as demo, demo_seed
+        shots = ['house-learned', 'argyle-home-house-ask']
+        for shot in shots:
+            self.assertIn(shot, demo.OPT_IN_SHOTS)
+            self.assertNotIn(shot, demo.SHOTS)
+            self.assertIn(shot, demo.SURFACE_LABELS)
+            self.assertIn(shot, demo.SURFACE_STATE)
+            self.assertEqual(demo._still_names([shot]), [shot])
+        data = dict(capture_time=demo_seed.demo_morning().isoformat(),
+            panel_token='PLANTED_DEMO_TOKEN', _isolation=Mock(),
+            argyle_home_meal=demo_seed.household()['argyle_home_meal'])
+        desktop, page, context, served = Mock(), Mock(), Mock(), Mock(port=12345)
+        context.new_page.return_value = page
+        desktop.context.browser.new_context.return_value = nullcontext(context)
+        served.browser.return_value = nullcontext(desktop)
+        with patch.object(demo, '_wait_surface'), patch.object(demo, '_save_still') as save:
+            demo._capture_pages(served, data, 'PLANTED_DEMO_TOKEN', Path('unused'), shots)
+        self.assertEqual([c.args[1] for c in save.call_args_list], shots)
+        desktop.locator.assert_any_call('[data-check-id="demo-watch-garage"] [data-check-toggle]')
+        desktop.locator.return_value.click.assert_called()
+        desktop.set_viewport_size.assert_any_call(dict(width=1600, height=900))
+        self.assertEqual(desktop.context.browser.new_context.call_args.kwargs['viewport'], dict(width=390,height=844))
+        # Both house surfaces must use the real asks/overview routes.
+        self.assertFalse(any('house-watch' in str(c) for c in page.route.call_args_list))
+        js = r'''
+const assert = require('assert');
+let visible = new Set();
+global.window = {};
+global.location = {pathname:'/work'};
+global.getComputedStyle = () => ({visibility:'visible',display:'block'});
+global.document = {querySelectorAll:()=>[],querySelector:s=>visible.has(s)?{
+  textContent:'Every phone is out. Close the Demo garage?',getClientRects:()=>[{}]}:null};
+const state = SURFACE;
+assert.strictEqual(state({shot:'house-learned'}).ready,false);
+visible.add('[data-check-id="demo-watch-garage"]');
+assert.strictEqual(state({shot:'house-learned'}).ready,true);
+assert.strictEqual(state({shot:'house-learned',final:true}).ready,false);
+visible.add('[data-check-id="demo-watch-garage"] [data-check-details]');
+assert.strictEqual(state({shot:'house-learned',final:true}).ready,true);
+assert.strictEqual(state({shot:'argyle-home-house-ask',final:true}).ready,false);
+visible.add('#pwa-home .ah-greeting-card-host .ah-house-question');
+visible.add('#pwa-home .ah-greeting-card-host .ah-house-question-text');
+assert.strictEqual(state({shot:'argyle-home-house-ask',final:true}).ready,true);
+'''.replace('SURFACE', '('+demo.SURFACE_STATE+')')
+        r = subprocess.run(['node', '-'], input=js, cwd=ROOT, text=True, capture_output=True, timeout=20)
+        self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+
     def test_bath_switch_capture_sequence(self):
         tree=ast.parse(SCRIPT.read_text(encoding='utf-8'))
         block=next(n for n in ast.walk(tree) if isinstance(n,ast.If)
@@ -4659,6 +4746,7 @@ try {
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mowing-coverage')
         inventory.insert(inventory.index('twin-gizmo-overview'), 'twin-mower-equipment-editor')
         inventory.extend(['argyle-home', 'argyle-home-day', 'argyle-home-family-day', 'argyle-home-week', 'argyle-home-family-week', 'argyle-home-chores', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-fun-screen', 'argyle-home-project-board', 'argyle_home_built', 'argyle_home_offer', 'argyle-phone-action'])
+        inventory.extend(['house-learned', 'argyle-home-house-ask'])
         inventory.extend(['argyle-home-mission-ask', 'argyle-home-board-ready'])
         inventory.extend(['argyle-rich-map', 'argyle-rich-map-204', 'argyle-rich-event', 'argyle-rich-dish',
                           'argyle-rich-dish-empty', 'argyle-rich-board', 'argyle-rich-person'])

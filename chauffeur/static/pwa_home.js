@@ -19,6 +19,7 @@
         projects: { title: 'Projects', icon: '📋', view: 'chores', screen: 'projects' },
         rewards: { title: 'Rewards', icon: '🎁', view: 'chores', screen: 'rewards' },
         meal: { title: 'Dinner', icon: '🍽️', view: 'meals' },
+        house_ask: { title: 'House question', icon: '🏠', view: 'myday' },
         fun: { title: 'Something fun', icon: '✨', view: 'myday' },
     };
 
@@ -123,11 +124,36 @@
     let greetingCandidates = [];
     let greetingIdx = 0;
     let dismissedGreetingKeys = new Set();
+    let dismissedHouseQuestions = new Set();
     let greetingBare = false;
     let preListenMode = 'greeting';
     let recent = [];
     let keptCards = [];
     let readyBoards = [];
+    let houseAsks = [], houseAsksDenied = false;
+    async function loadHouseAsks() {
+        if (houseAsksDenied || typeof pwaHouseAskAllowed !== 'function' || !pwaHouseAskAllowed()) { houseAsks = []; return; }
+        const gen = epoch, owner = currentId();
+        try {
+            const res = await fetch(base() + 'api/house-watch/asks');
+            if (!live(gen) || owner !== currentId()) return;
+            if (res.status === 403) { houseAsksDenied = true; houseAsks = []; return; }
+            if (res.ok) {
+                const data = await res.json(); if (!live(gen)) return;
+                // The person is reading what became of their answer.
+                if (typeof pwaHouseAskShowing !== 'undefined' && pwaHouseAskShowing > 0) return;
+                const next = (data.asks || []).filter(a => a.state === 'open');
+                const fresh = next.some(a => !houseAsks.some(b => b.id === a.id));
+                if (JSON.stringify(next) !== JSON.stringify(houseAsks)) {
+                    houseAsks = next; pendingGreetingRedraw = true;
+                    // Only a new question may lead; one that went away moves nobody.
+                    if (fresh) { pendingGreetingLead = true; pendingGreetingPreserve = false; }
+                    else if (!pendingGreetingLead) pendingGreetingPreserve = true;
+                    flushGreetingRedraw();
+                }
+            }
+        } catch (_) {}
+    }
     let homeSuggestion = null;
     let suggestionOpenSeq = 0;
     let lastSuggestionOpen = 0;
@@ -280,6 +306,7 @@
     function instantBeatText(card, params) {
         const { rows, needs, clockOpts } = collectBriefInputs();
         const p = params || {};
+        if (card === 'house_ask') return p.id ? 'I noticed something.' : "Here's what I noticed.";
         if (card === 'day' && (!p.date || p.date === 'today')) {
             return briefLine(rows, needs, clockOpts) || "Here's your day.";
         }
@@ -1394,6 +1421,7 @@
                 lastWaitingRecheck = Date.now();
                 await Promise.allSettled([
                     loadKeptCards(true),
+                    loadHouseAsks(),
                     Promise.resolve().then(() => {
                         if (typeof pwaRefreshMissionNeeds === 'function') return pwaRefreshMissionNeeds();
                     }),
@@ -1730,6 +1758,7 @@
         const soonMatch = /^Leave in (.+?) for /.exec(why);
         if (soonMatch) return `drive in ${soonMatch[1]}`;
         if (candidate.card === 'needs_you') return 'waiting on your yes';
+        if (candidate.card === 'house_ask') return 'the house needs an answer';
         if (candidate.card === 'drive') return 'drive coming up';
         if (candidate.card === 'next_thing') return 'next up today';
         if (candidate.card === 'day') return 'your day';
@@ -1783,7 +1812,7 @@
         const { rows, needs, clockOpts } = collectBriefInputs();
         const now = new Date();
         let allCandidates = typeof pwaGreetingCandidates === 'function'
-            ? pwaGreetingCandidates({ rows, needs, readyBoards, suggestion: homeSuggestion }, now)
+            ? pwaGreetingCandidates({ rows, needs, houseAsks, readyBoards, suggestion: homeSuggestion }, now)
             : [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
         if (!allCandidates.length) {
             allCandidates = [{ card: 'day', params: { date: 'today' }, why: 'Your day' }];
@@ -1791,7 +1820,7 @@
         const insightRunner = newestInsightCandidate();
         if (insightRunner) allCandidates.push(insightRunner);
 
-        greetingCandidates = allCandidates.filter(c => !dismissedGreetingKeys.has(candidateKey(c)));
+        greetingCandidates = allCandidates.filter(c => !dismissedGreetingKeys.has(candidateKey(c)) && (c.card !== 'house_ask' || !pwaHouseQuestionsDismissed(c.params, dismissedHouseQuestions)));
         if (!greetingCandidates.length) {
             greetingBare = true;
             renderBareGreeting();
@@ -1810,14 +1839,15 @@
 
         const waitingLead = (active.card === 'needs_you' && needs.some(n => n.kind === 'mission_ask'))
             || (active.card === 'projects' && readyBoards.some(b => b.board_id === active.params?.board_id))
-            || !!active.suggestion;
+            || active.card === 'house_ask' || !!active.suggestion;
         const summary = !waitingLead && greetingIdx === 0 && dismissedGreetingKeys.size === 0 ? briefLine(rows, needs, clockOpts) : '';
         const me = currentMember();
         const greet = typeof pwaGreeting === 'function'
             ? pwaGreeting(now.getHours(), me && me.name)
             : { word: 'Hello', first: (me && me.name ? me.name.split(/\s+/)[0] : 'there') };
         const whyReason = greetingWhyReason(active);
-        q('.ah-greeting-line').textContent = summary || active.why || `${greet.word}, ${greet.first}.`;
+        // The card itself carries the question; the line must not say it twice.
+        q('.ah-greeting-line').textContent = summary || (active.card === 'house_ask' && active.params?.id ? 'I noticed something.' : active.why) || `${greet.word}, ${greet.first}.`;
         q('.ah-why-text').textContent = `Why: ${whyReason}`;
 
         // Keep why row, dots, and carousel peek hidden by default (calm screen).
@@ -2254,7 +2284,8 @@
                 }
             }
             if (wasGreeting) {
-                dismissedGreetingKeys.add(candidateKey(dismissed));
+                if (dismissed.card === 'house_ask') pwaHouseQuestionIds(dismissed.params).forEach(id => dismissedHouseQuestions.add(id));
+                else dismissedGreetingKeys.add(candidateKey(dismissed));
             }
         }
         retireDmTurn();
@@ -3285,9 +3316,10 @@
         epoch++;
         turn++;
         greetingIdx = 0;
-        dismissedGreetingKeys.clear();
+        dismissedGreetingKeys.clear(); dismissedHouseQuestions.clear();
         dismissedSuggestionIds.clear();
         readyBoards = [];
+        houseAsks = []; houseAsksDenied = false;
         homeSuggestion = null;
         suggestionOpenSeq = 0;
         lastSuggestionOpen = 0;
@@ -3323,6 +3355,7 @@
         setMode('greeting');
         renderGreeting();
         void loadKeptCards(true);
+        void loadHouseAsks();
         if (!fromBack) {
             const openedEpoch = epoch;
             const stamp = () => {
@@ -3378,7 +3411,7 @@
         activeCard = null;
         contextCleared = false;
         queryLanded = false;
-        dismissedGreetingKeys.clear();
+        dismissedGreetingKeys.clear(); dismissedHouseQuestions.clear();
         dismissedSuggestionIds.clear();
         homeSuggestion = null;
         pendingGreetingPreserve = false;
@@ -3438,8 +3471,22 @@
         } catch (_) { /* ignore */ }
     }
 
+    // A house question must open from its notification whether or not this
+    // person uses Argyle home: on some phones the tap is the only way to answer.
+    function openHouseAskScreen(search) {
+        if (typeof pwaHouseAskAllowed !== 'function' || !pwaHouseAskAllowed() || !window.PwaNav) return false;
+        const hit = pwaCardFromQuery(search !== undefined ? search : window.location.search);
+        if (!hit || hit.card !== 'house_ask') return false;
+        if (search === undefined) stripCardQueryParams();
+        let restore = null;
+        window.PwaNav.push({id: 'house-ask', title: 'House question',
+            render(body) { restore = pwaMountHouseAsk(body, hit.params); },
+            onPop() { restore?.(); }});
+        return true;
+    }
+
     function openFromQuery(search) {
-        if (!isEnabled()) return false;
+        if (!isEnabled()) return openHouseAskScreen(search);
         if (typeof pwaCardFromQuery !== 'function') return false;
         const qStr = search !== undefined ? search : (window.location && window.location.search) || '';
         const hit = pwaCardFromQuery(qStr);

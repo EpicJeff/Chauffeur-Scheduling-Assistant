@@ -462,6 +462,8 @@ RULES = [
     # Mind insight lane: same discipline — SIGNED_IN at the route, role
     # decided in the handler (`_mind_actor`) for dismiss/act/admin.
     (ANY, '/api/mind/*', SIGNED_IN, None),
+    (ANY, '/api/house-watch', SIGNED_IN, None),
+    (ANY, '/api/house-watch/*', SIGNED_IN, None),
     # Situations and asks (spec 2026-10-09-situations-design): reads filter
     # by viewer, writes gate inside; the recipient of an ask may answer it.
     (ANY, '/api/situations', SIGNED_IN, None),

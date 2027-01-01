@@ -768,6 +768,12 @@ async def push_notification_loop():
             except Exception as ppe:
                 print(f"Presence prompt error: {ppe}")
 
+            try:
+                from services import house_finder
+                await asyncio.to_thread(house_finder.nightly)
+            except Exception:
+                print('House finder could not complete its nightly look.')
+
             # --- The Mind (phase C: docs/superpowers/specs/2026-08-27-...) ---
             # All gating (enabled flag, cadences, wake window, caps, snapshot
             # hash) lives in mind.tick; this block only keeps the loop alive.
@@ -1275,11 +1281,20 @@ async def lifespan(app: FastAPI):
     from services.migrations import run_all_migrations
     migration_task = asyncio.create_task(run_all_migrations())
 
-    from services import ha_events
+    from services import ha_events, house_watch, house_finder
+    _house_watch_sender_start()
+    house_watch.configure(_house_watch_send)
+    house_finder.start()
     ha_events.start()
+    try:
+        house_watch.start(app_start=True)
+    except Exception:
+        logger.exception('House watcher startup failed; continuing app startup')
     try:
         yield
     finally:
+        house_watch.begin_shutdown()
+        house_finder.stop()
         missions.STOP.set()
         missions.WAKE.set()
         deletion_task.cancel()
@@ -1303,6 +1318,8 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
         migration_task.cancel()
+        await asyncio.to_thread(house_watch.stop)
+        await asyncio.to_thread(_house_watch_sender_stop)
         await asyncio.to_thread(ha_events.stop)
 
 async def _auth_guard(conn: HTTPConnection):
@@ -15408,7 +15425,7 @@ def send_push_with_actions(member_id, title, body, actions, data=None):
         try:
             webpush(subscription_info=sub["subscription"], data=payload,
                     vapid_private_key=VAPID_PRIVATE_KEY_PATH,
-                    vapid_claims={"sub": "mailto:admin@example.com"})
+                    vapid_claims={"sub": "mailto:admin@example.com"}, timeout=10)
         except WebPushException as ex:
             code = getattr(getattr(ex, 'response', None), 'status_code', None)
             if code in (404, 410):
@@ -16243,6 +16260,188 @@ def _notify_member_lanes(member, title, body, path='/app', urgent=False,
             ha_api.call_service('notify', svc_name, payload)
     except Exception as e:
         print(f"notify_member_lanes failed: {e}")
+
+import queue as _house_queue
+import threading as _house_threading
+
+_house_watch_queue = _house_queue.Queue(maxsize=200)
+_house_watch_halt = _house_threading.Event()
+_house_watch_worker = None
+_house_watch_dropped = False
+_house_watch_queue_lock = _house_threading.Lock()
+_house_watch_stopping = False
+_house_watch_drain_until = 0
+
+
+def _house_watch_urgent(view):
+    if view.get('test'): return True
+    if view.get('kind')=='result': return not view.get('auto') or bool(view.get('always_tell'))
+    return view.get('importance')=='urgent'
+
+
+def _house_watch_send(member, view):
+    """The watcher callback never does network IO or waits for a slot."""
+    global _house_watch_dropped
+    from copy import deepcopy
+    row = (deepcopy(member), deepcopy(view))
+    with _house_watch_queue_lock:
+        if _house_watch_stopping: return
+        try:
+            _house_watch_queue.put_nowait(row)
+        except _house_queue.Full:
+            with _house_watch_queue.mutex:
+                rows=_house_watch_queue.queue
+                if rows:
+                    index=next((i for i,(_,v) in enumerate(rows) if not _house_watch_urgent(v)),0)
+                    del rows[index]
+                    _house_watch_queue.unfinished_tasks-=1
+            _house_watch_queue.put_nowait(row)
+            if not _house_watch_dropped:
+                _house_watch_dropped = True
+                logging.getLogger(__name__).warning('House notification queue full; oldest notification dropped.')
+
+
+def _house_watch_sender_start():
+    global _house_watch_worker, _house_watch_halt, _house_watch_stopping
+    if _house_watch_worker and _house_watch_worker.is_alive(): return
+    _house_watch_stopping = False
+    _house_watch_halt = _house_threading.Event()
+    halt = _house_watch_halt
+    def run():
+        while not halt.is_set() or (time.monotonic() < _house_watch_drain_until and not _house_watch_queue.empty()):
+            try: member, view = _house_watch_queue.get(timeout=.2)
+            except _house_queue.Empty: continue
+            try: _house_watch_deliver(member, view)
+            except Exception: logging.getLogger(__name__).exception('House notification failed')
+            finally: _house_watch_queue.task_done()
+    _house_watch_worker = _house_threading.Thread(target=run, name='house-push', daemon=True)
+    _house_watch_worker.start()
+
+
+def _house_watch_sender_stop():
+    global _house_watch_stopping, _house_watch_drain_until
+    with _house_watch_queue_lock:
+        _house_watch_stopping=True
+        _house_watch_drain_until=time.monotonic()+3
+        _house_watch_halt.set()
+    if _house_watch_worker: _house_watch_worker.join(timeout=3)
+
+
+def _house_watch_deliver(member, view):
+    from services import family_digest, ha_api
+    if view.get('kind')=='question' and not view.get('test'):
+        ask=storage.get_house_ask(view['id'])
+        if not ask or ask.get('state')!='open': return
+    urgent = _house_watch_urgent(view)
+    if not urgent and family_digest.in_member_quiet_hours(member): return
+    path = _card_notification_path(member, 'house_ask', {'id': view['id']}, '/app')
+    body = view.get('result') or view.get('text') or ''
+    if view.get('test'): body = 'This is a test. ' + body
+    buttons = [b for b in view.get('buttons', []) if b['answer'] in ('do', 'not_now', 'never')]
+    if any(b['answer'] == 'do' for b in buttons): buttons = [b for b in buttons if b['answer'] != 'never']
+    buttons = buttons[:2]
+    actions = [{'action': b['answer'], 'title': b['label']} for b in buttons]
+    data = {'navigate_url': path}
+    if not view.get('test') and buttons:
+        data['action_posts'] = {b['answer']: {'url': '/api/house-watch/asks/' + view['id'] + '/answer', 'body': {'answer': b['answer']}} for b in buttons}
+    lanes = member.get('notify_lanes') or 'all'
+    if lanes in ('push', 'all'):
+        try: send_push_with_actions(member['id'], 'Argyle', body, actions, data)
+        except Exception: logging.getLogger(__name__).exception('House push failed')
+    svc = member.get('notify_service') if lanes in ('ha', 'all') else None
+    if svc:
+        payload = {'title': 'Argyle', 'message': body}
+        base = _public_origin()
+        if base: payload['data'] = {'url': base + path}
+        ha_api.call_service('notify', svc.split('.', 1)[-1], payload)
+
+
+def _house_learned_call(request, operation, *args, status=200, asks=False):
+    from services import control_rules, house_learned as learned
+    from fastapi.responses import JSONResponse
+    try:
+        who = control_rules.who_from_request(request.headers, request.query_params)
+        learned.person(who, asks)
+        result = operation(who, *args)
+        return JSONResponse(result, status_code=status)
+    except learned.Refusal as error:
+        return JSONResponse({'detail': error.detail, **({'needs': error.needs} if error.needs else {})}, status_code=error.status)
+
+
+from services.house_learned import Refusal as _HouseLearnedRefusal
+
+
+@app.exception_handler(_HouseLearnedRefusal)
+async def _house_learned_refusal(request, error):
+    from fastapi.responses import JSONResponse
+    return JSONResponse({'detail': error.detail, **({'needs': error.needs} if error.needs else {})}, status_code=error.status)
+
+
+@app.get('/api/house-watch')
+def house_watch_overview(request: Request):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.overview)
+
+
+@app.post('/api/house-watch/settings')
+def house_watch_settings(request: Request, body: dict = Body(...)):
+    from services import house_learned as learned
+    return _house_learned_call(request, lambda who: learned.save_settings(who, body))
+
+
+@app.post('/api/house-watch/start')
+def house_watch_start(request: Request):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.start)
+
+
+@app.post('/api/house-watch/look')
+def house_watch_look(request: Request):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.launch, status=202)
+
+
+@app.post('/api/house-watch/watch-for')
+def house_watch_watch_for(request: Request, body: dict = Body(...)):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.launch, body.get('text',''), status=202)
+
+
+@app.post('/api/house-watch/checks/{id}')
+def house_watch_check(request: Request, id: str, body: dict = Body(...)):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.edit_check, id, body)
+
+
+@app.post('/api/house-watch/checks/{id}/forget')
+def house_watch_forget(request: Request, id: str):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.forget, id)
+
+
+@app.post('/api/house-watch/checks/{id}/test')
+def house_watch_test(request: Request, id: str):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.test_question, id, _house_watch_send)
+
+
+@app.post('/api/house-watch/places/{id}')
+def house_watch_place(request: Request, id: str, body: dict = Body(...)):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.edit_place, id, body)
+
+
+@app.get('/api/house-watch/asks')
+def house_watch_asks(request: Request):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.asks, asks=True)
+
+
+@app.post('/api/house-watch/asks/{id}/answer')
+def house_watch_answer(request: Request, id: str, body: dict = Body(...)):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.answer, id, body.get('answer'), asks=True)
+
 
 def _notify_chore_event(kind, chore, actor_member=None, extra=''):
     """Fan out chore lifecycle notifications in a background-safe way."""
@@ -24767,8 +24966,23 @@ def settings_index(q: Optional[str] = None):
     return {'groups': _reg.search(q, current) if q else _reg.index(current),
             'query': q or ''}
 
+from fastapi import Depends as _HouseDepends
+
+
+async def _house_watch_settings_input(request: Request):
+    from services import house_learned as learned
+    from services import control_rules
+    raw = await request.json()
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=422, detail='Settings must be an object.')
+    values = {k[len('house_watch_'):]: v for k, v in raw.items() if k.startswith('house_watch_')}
+    learned.authorize_settings(control_rules.who_from_request(request.headers, request.query_params), values)
+    return values
+
+
 @app.post("/api/settings")
-def update_settings(settings: Settings, background_tasks: BackgroundTasks):
+def update_settings(settings: Settings, background_tasks: BackgroundTasks,
+                    house_settings: dict = _HouseDepends(_house_watch_settings_input)):
     # MERGE, don't replace: clients send only the fields they manage (the
     # config page doesn't know about intake creds; /intake doesn't know about
     # solver toggles). exclude_unset keeps model defaults from clobbering
@@ -24897,8 +25111,17 @@ def update_settings(settings: Settings, background_tasks: BackgroundTasks):
             from services import study_aids
             incoming[key] = study_aids._study_setting(incoming, key, default, low, high)
     current_before = dict(current)
+    if isinstance(house_settings, dict) and house_settings:
+        from services import house_learned as learned
+        learned.apply_settings(house_settings)
+        current.update({'house_watch_' + k: v for k, v in house_settings.items()})
     current.update(incoming)
-    storage.update_settings(current)
+    with storage.db_lock:
+        fresh=dict(storage.get_settings())
+        for key in list(current):
+            if key.startswith('house_watch_'): current.pop(key)
+        current.update({k:v for k,v in fresh.items() if k.startswith('house_watch_')})
+        storage.update_settings(current)
     # Home Assistant configured (or re-pointed) from settings: its state stream
     # follows now, not at the next restart of the add-on (review L3).
     if any(k in incoming and incoming[k] != current_before.get(k) for k in ('ha_base_url', 'ha_token')):

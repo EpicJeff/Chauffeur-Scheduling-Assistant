@@ -72,6 +72,13 @@ def _e(key, group, label, help_text, page=_CONFIG, anchor='general', ui_marker=N
 # The declarations. Grouped by what a person is trying to DO, not by which
 # model the field happens to sit on.
 ENTRIES: List[dict] = [
+    *[_e('house_watch_' + key, 'mind', label, help_text, page='work?tab=learned', anchor='learned')
+      for key, label, help_text in (
+          ('enabled', 'Watch the house', 'Let Argyle find things worth watching in the house.'),
+          ('sensitivity', 'House sensitivity', 'Low asks about urgent checks; Medium includes important checks; High includes minor checks.'),
+          ('quiet_start', 'House quiet hours start', 'Only urgent house questions during quiet hours.'),
+          ('quiet_end', 'House quiet hours end', 'When ordinary house questions may resume.'),
+          ('adults', 'Ask other adults', 'Include adults as well as parents in house questions.'))],
     _e('usage_log_enabled', 'household', 'Usage log',
        'Keep local anonymous counts of page opens, phone tabs, Argyle requests and house saves. No names or message text.',
        page='settings', anchor='privacy'),
@@ -910,6 +917,8 @@ def audit() -> dict:
     # the control rulebook; they never invalidate schedules on a display save.
     model = (set(Settings.model_fields) - {'panel_allow_unsafe_controls'}) | {'twin_import_limit_mb', 'twin_import_unpacked_limit_mb', 'ha_control', 'house_twin_glance', 'house_twin_idle_enabled', 'house_twin_energy', 'house_twin_light_looks', 'house_twin_stage_radius_ft', 'house_twin_mirror_still_hz', 'house_twin_probe_cloud_s'}
     listed = set(BY_KEY)
+    # These feature-owned values use the shared validator, not Settings.
+    model |= {'house_watch_' + k for k in ('enabled','sensitivity','quiet_start','quiet_end','adults')}
     return {'missing': sorted(model - listed), 'stale': sorted(listed - model)}
 
 

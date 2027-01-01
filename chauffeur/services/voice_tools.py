@@ -11,6 +11,7 @@ TOOLS = frozenset({'board_view', 'board_find_more', 'board_keep', 'board_buy', '
                    'report_gap', 'style', 'look', 'fun'})
 MUTATIONS = frozenset({'assign_driver_to_event_fuzzy', 'remove_override_for_event_fuzzy',
                        'add_shopping_items', 'check_off_shopping_item', 'style', 'look'})
+TOOLS = TOOLS | {'house_watch'}
 
 # Privacy follows the data: shared household reads and changes are speakable,
 # as are confirmations that only repeat the speaker's request. Sensitive stores
@@ -19,6 +20,7 @@ MUTATIONS = frozenset({'assign_driver_to_event_fuzzy', 'remove_override_for_even
 # rows too. Reads with unchecked calendar/program titles stay private, and
 # house locate is checked per action.
 SPEAKABLE = frozenset({
+    'house_watch',
     'board_view', 'board_find_more', 'board_keep', 'board_buy', 'board_combine',
     'get_calendar_events', 'get_travel_time', 'get_weather', 'get_shopping_list_items',
     'assign_driver_to_event_fuzzy', 'remove_override_for_event_fuzzy',
@@ -271,6 +273,11 @@ def dispatch(name, args, ctx: VoiceContext, focus_key=None):
                                        destination=args.get('destination') or '')
     elif name == 'get_weather':
         result = tools.get_weather(days=args.get('days', 7))
+    elif name == 'house_watch':
+        result = tools.house_watch(**{k:v for k,v in args.items() if k in (
+            'action','text','check','ask','mode','answer')}, voice_context=ctx, source='voice')
+        if args.get('action')!='list' and result.get('status')=='ok' and not result.get('matches'):
+            record_action(ctx,'house_watch',principal,{'action':args.get('action')},provenance)
     elif name == 'house':
         result = tools.house(**{k: v for k, v in args.items() if k in (
             'action', 'query', 'entity_id', 'domain', 'service', 'data', 'hours', 'app')},

@@ -1190,6 +1190,15 @@ sending or claiming, and never pass from_member/member_name for them.
                         if res.get('schedule_dirty'): schedule_dirty = True
                         if res.get('target_element_id'): target_id = res['target_element_id']
                         if res.get('message'): agent_message = res['message']
+                    elif func_name == 'house_watch':
+                        from services import agent_tools_v2 as _atv2
+                        res = _atv2.house_watch(**{k:v for k,v in args.items() if k in (
+                            'action','text','check','ask','mode','answer')}, acting_member=access.HOUSE if at_panel else acting_member,
+                            voice_context=voice_context, source=source, focus_key=focus_key, proven=proven)
+                        if voice_actor and args.get('action') in ('watch_for','set_mode','forget','answer') and res.get('status') == 'ok' and not res.get('matches'):
+                            from services.voice_tools import record_action
+                            record_action(voice_context, 'house_watch', voice_actor, args, voice_context.provenance())
+                        if res.get('message'): agent_message = res['message']
                     elif func_name == 'house_design':
                         if source != 'house_editor':
                             res = {'status': 'refused', 'message': 'House design is available in the house editor.'}

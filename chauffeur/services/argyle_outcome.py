@@ -7,6 +7,7 @@ import json
 
 # Shared with the router's escalation policy; keep sub-action reads in one place.
 READ_ACTIONS = {
+    'house_watch': ('list',),
     'house': ('find', 'read', 'history', 'locate'),
     'music': ('now',), 'memory': ('list',), 'look': ('show',), 'style': ('show',), 'fun': ('list',),
 }
@@ -37,6 +38,7 @@ add_thread_note close_thread log_program_session set_taught_line start_route com
 '''.split())
 
 ACTION_ARGS = {
+    'house_watch': ('action', ('watch_for','set_mode','forget','answer')),
     'house': ('action', ('act',)),  # app opens a TV app, rather than completing an ask.
     'music': ('action', ('play', 'pause', 'resume', 'next', 'previous', 'stop', 'volume')),
     'memory': ('action', ('remember', 'forget')),

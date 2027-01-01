@@ -1,3 +1,5 @@
+function pwaHouseQuestionsDismissed(params, dismissed) { return pwaHouseQuestionIds(params).every(id => dismissed.has(id)); }
+function pwaHouseQuestionIds(params) { return params?.id ? [params.id] : (params?.questions || '').split(',').filter(Boolean); }
 // Argyle home's card contract (docs/design/argyle-home.md). Pure functions
 // only at the top of this file: tests/test_pwa_cards.py runs them under node
 // with no document and no window. The mounting registry (PwaCards) is
@@ -5,7 +7,7 @@
 
 // The catalog ids. Pinned equal to services/app_cards.py CARD_IDS.
 const PWA_CARD_IDS = ['next_thing', 'needs_you', 'day', 'plan_day', 'drive',
-    'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal', 'fun'];
+    'chores', 'lists', 'tasks', 'projects', 'rewards', 'meal', 'house_ask', 'fun'];
 
 // Cards whose `date` parameter an instant question may set.
 const PWA_DATED_CARDS = ['day', 'plan_day', 'meal'];
@@ -38,6 +40,7 @@ const PWA_CARD_PHRASES = {
     'dinner': ['meal'], "what's for dinner": ['meal'], 'whats for dinner': ['meal'],
     'for dinner': ['meal'], 'meal': ['meal'], 'dinner tonight': ['meal'],
     'meals': ['meal'], 'menu': ['meal'],
+    'house questions': ['house_ask'], 'house question': ['house_ask'], 'what did you notice': ['house_ask'],
     'something fun': ['fun'], 'fun ideas': ['fun'], 'saved ideas': ['fun'],
 };
 
@@ -167,9 +170,17 @@ function pwaGreetingCandidates(inputs, now) {
         shown.add(live[0]);
         add(c, p, `You're on the road to ${live[0].title}`);
     }
+    const houseAsks = (Array.isArray(inputs?.houseAsks) ? inputs.houseAsks : []).filter(a => a.state === 'open');
+    const houseUrgent = houseAsks.some(a => a.importance === 'urgent');
+    const addHouse = () => {
+        if (houseAsks.length) add('house_ask', houseAsks.length === 1 ? {id: houseAsks[0].id} : {questions: houseAsks.map(a => a.id).sort().join(',')},
+            houseAsks.length === 1 ? houseAsks[0].text : `${houseAsks.length} questions about the house`);
+    };
+    if (houseUrgent) addHouse();
     const waiting = needs.filter(n => PWA_GREETING_YES_KINDS.includes(n.kind));
     const missionAsk = waiting.find(n => n.kind === 'mission_ask');
     if (missionAsk) add('needs_you', {}, missionAsk.title);
+    if (!houseUrgent) addHouse();
     for (const board of (Array.isArray(inputs?.readyBoards) ? inputs.readyBoards : [])) {
         add('projects', {project_id:board.project_id, board_id:board.board_id}, `Your ${(String(board.title || '').replace(/(^|\s+)options$/i, '') || 'board')} options are ready`);
     }
@@ -203,7 +214,7 @@ function pwaGreetingCandidates(inputs, now) {
 const PWA_CARD_PARAMS = {
     next_thing: [], needs_you: [], day: ['date', 'through', 'scope'], plan_day: ['date'],
     drive: ['event_id', 'leg_id'], chores: ['segment'], lists: ['list_id'],
-    tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'], fun: ['batch', 'idea'],
+    house_ask: ['id'], tasks: [], projects: ['project_id', 'board_id'], rewards: [], meal: ['date'], fun: ['batch', 'idea'],
 };
 
 // A notification's card link (services/card_talk.py deep_link):

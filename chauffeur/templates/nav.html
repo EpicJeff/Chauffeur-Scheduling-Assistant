@@ -130,6 +130,7 @@
         {'key': 'projects', 'label': 'Projects', 'href': 'work?tab=projects', 'path': '/work', 'tab': 'projects', 'also': '/projects'},
         {'key': 'intake', 'label': 'Intake', 'href': 'intake', 'path': '/intake'},
         {'key': 'mind', 'label': 'Mind', 'href': 'work?tab=mind', 'path': '/work', 'tab': 'mind', 'also': '/mind'},
+        {'key': 'learned', 'label': 'Learned', 'href': 'work?tab=learned', 'path': '/work', 'tab': 'learned'},
         {'key': 'library', 'label': 'Library', 'href': 'library', 'path': '/library'}],
 } %}
 {% set _tab = _qp.get('tab') %}
@@ -335,6 +336,15 @@
         const strip = document.getElementById('page-tabs');
         const ACTIVE = ['bg-blue-600', 'text-white'];
         const IDLE = ['text-gray-400', 'hover:bg-gray-700', 'hover:text-white'];
+        function scrollActiveTab() {
+            const active = strip.querySelector('.page-tab.bg-blue-600');
+            if (!active) return;
+            // Only the strip moves, sideways. scrollIntoView may also pull the
+            // page itself back to the top.
+            const box = active.parentElement, a = active.getBoundingClientRect(), b = box.getBoundingClientRect();
+            if (a.left < b.left) box.scrollLeft -= b.left - a.left;
+            else if (a.right > b.right) box.scrollLeft += a.right - b.right;
+        }
         function mark(key) {
             strip.dataset.barKey = key;
             strip.querySelectorAll('.page-tab').forEach(a => {
@@ -342,7 +352,10 @@
                 ACTIVE.forEach(c => a.classList.toggle(c, on));
                 IDLE.forEach(c => a.classList.toggle(c, !on));
             });
+            scrollActiveTab();
         }
+        document.addEventListener('alpine:initialized', () => requestAnimationFrame(scrollActiveTab));
+        window.addEventListener('load', () => requestAnimationFrame(scrollActiveTab));
         // In-place switch for the views this page carries. The URL keeps the
         // tab (replaceState, not a new history entry per click) so a reload or
         // a shared link opens where you were.
