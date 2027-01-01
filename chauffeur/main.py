@@ -18518,6 +18518,24 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
                 sched = past
         except Exception as e:
             logger.error(f"member_day past schedule {date_str} failed: {e}")
+    from services import double_booking as _double_booking
+    _booking_records = _double_booking.visible_records(
+        sched.get('double_bookings', []), sched.get('events', []))
+    _booking_view = {**sched, 'double_bookings': _booking_records}
+
+    def _booking_state(ev, ev_id):
+        original_id = ev.get('original_event_id') or ev_id.removesuffix('_dropoff').removesuffix('_pickup')
+        records = [r for r in _booking_records
+                   if any(o['event_id'] == original_id for o in r['options'])]
+        # This is the member's passenger lens: somebody else declining a
+        # shared event must not turn this member's ride into "Not going".
+        not_going = [str(p_id)] if p_id and any(
+            str(r['person_id']) == str(p_id) and r['state'] == 'settled'
+            and original_id in (r.get('not_going') or []) for r in records) else []
+        return {'not_going': not_going,
+                'gap_explained': _double_booking.explains_unassigned(ev_id, _booking_view),
+                'double_booked': bool(records)}
+
     assignments = dict(sched.get('assignments', {}))
     assignments.update(sched.get('ghost_assignments', {}))
     matched_rules = sched.get('matched_rules', {}) or {}
@@ -18585,6 +18603,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         # cover events the solver didn't rewrite.
         bound = bool(cals & p_cals) \
             or (p_id and str(p_id) in cals) \
+            or bool(_booking_state(ev, ev_id)['not_going']) \
             or any(t in title_l for t in p_tags) \
             or _rule_bound({ev_id, parent_id, rule_base})
         if not bound:
@@ -18614,7 +18633,9 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
                 'phone': c.get('phone') or ''}
 
     def _ride(ev, ev_id, legs=None):
+        booking = _booking_state(ev, ev_id)
         return {
+            **booking,
             'assist': _assist_for(ev_id),
             'id': ev.get('id'),
             'title': ev.get('title'),
@@ -18647,7 +18668,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
             # re-solve runs in the background, and the card must show the
             # choice the moment it was made, not a solve later.
             'optional': bool((ev.get('app_config') or {}).get('is_optional')),
-            'optional_decision': (_opt_decision(ev)
+            'optional_decision': ('skip' if booking['not_going'] else _opt_decision(ev)
                                   if (ev.get('app_config') or {}).get('is_optional')
                                   else None),
         }
@@ -18666,6 +18687,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         legs = []
         for ev, ev_id, _p in sorted(variants, key=lambda it: it[0].get('start') or ''):
             legs.append({
+                **_booking_state(ev, ev_id),
                 'type': 'dropoff' if ev_id.endswith('_dropoff') else 'pickup',
                 'start': ev.get('start'),
                 'driver': _driver_member(assignments.get(ev_id)),
@@ -27228,7 +27250,10 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
                 except Exception as notify_err:
                     logger.error(f"Assignment-change collection failed: {notify_err}", exc_info=True)
         else:
-            storage.save_custom_schedule(start_date_str, end_date_str, data_payload, "")
+            with storage.db_lock:
+                _double_booking.reconcile_choices(data_payload)
+                double_bookings[:] = data_payload["double_bookings"]
+                storage.save_custom_schedule(start_date_str, end_date_str, data_payload, "")
 
         global LAST_UPDATE_TIME
         LAST_UPDATE_TIME = time.time()

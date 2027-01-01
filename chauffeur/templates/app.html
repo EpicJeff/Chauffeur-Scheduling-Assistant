@@ -3609,7 +3609,9 @@
                     if (!l.driver) {
                         return `<div class="flex items-center justify-between mt-2 gap-2">
                             <span class="text-sm text-gray-300 font-bold">${lbl} · ${t}</span>
-                            <span class="text-xs font-black uppercase text-red-400 bg-red-500/10 border border-red-500/40 px-2 py-1 rounded-full">⚠ Needs driver</span>
+                            ${l.gap_explained
+                                ? '<span class="text-xs font-black uppercase text-amber-300 bg-amber-500/10 border border-amber-500/40 px-2 py-1 rounded-full">Double-booked</span>'
+                                : '<span class="text-xs font-black uppercase text-red-400 bg-red-500/10 border border-red-500/40 px-2 py-1 rounded-full">⚠ Needs driver</span>'}
                         </div>`;
                     }
                     return `<div class="flex items-center justify-between mt-2 gap-2">
@@ -3641,6 +3643,11 @@
                 driverRow = `
                 <div class="mt-3 pt-3 border-t border-gray-800">
                     <span class="text-xs font-black uppercase text-purple-300 bg-purple-500/10 border border-purple-500/40 px-2 py-1 rounded-full">${optLabel}</span>
+                </div>`;
+            } else if (r.gap_explained) {
+                driverRow = `
+                <div class="mt-3 pt-3 border-t border-gray-800">
+                    <span class="text-xs font-black uppercase text-amber-300 bg-amber-500/10 border border-amber-500/40 px-2 py-1 rounded-full">Double-booked</span>
                 </div>`;
             } else {
                 driverRow = `
@@ -3726,13 +3733,19 @@
             </div>`;
         }
 
+        // My Day keeps an adult's day in a cache, so it has to be told to read
+        // the day again; the schedule alone would leave the old ride cards up.
+        async function refreshAfterDoubleBooking() {
+            await fetchSchedule(false, true);
+            if (currentView === 'myday') await renderMyDay(true);
+        }
+
         async function undoDoubleBooking(eventId) {
             const record = DoubleBooking.recordsFor(scheduleData, eventId).find(r => r.state === 'settled');
             if (!record) return;
             try {
                 await DoubleBooking.undoRecord(record, {base:apiBase,
-                    headers:() => ({'X-Member-Token':memberToken()}), onChange:() => fetchSchedule(false, true)});
-                await renderMyDay();
+                    headers:() => ({'X-Member-Token':memberToken()}), onChange:refreshAfterDoubleBooking});
             } catch (e) { showGlobalAlert(e.message); }
         }
 
@@ -10361,7 +10374,7 @@
                 const records = DoubleBooking.recordsFor(scheduleData, ev.id);
                 db.innerHTML = records.map(r => DoubleBooking.panelHtml(r, {canAnswer: DoubleBooking.canAnswer(currentMemberRole())})).join('');
                 DoubleBooking.bind(db, {data:scheduleData, base:apiBase,
-                    headers:() => ({'X-Member-Token':memberToken()}), onChange:() => fetchSchedule(false, true)});
+                    headers:() => ({'X-Member-Token':memberToken()}), onChange:refreshAfterDoubleBooking});
             }
 
             document.getElementById('em-time').textContent = ev.timeStr;

@@ -2,12 +2,64 @@
 import json
 import subprocess
 from unittest import mock
+from copy import deepcopy
 from harness import check
-from test_double_booking import solo_pair, PAX, cache_for, DAY
+from test_double_booking import solo_pair, PAX, cache_for, DAY, choice, SAM
 from services import double_booking as db, storage, home_board, watchers, status_protocols, agent_tools_v2 as tools
 from pwa_pure import function_body, pure_source
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
+
+def member_day_cases():
+    """Feed both phone renderers the real passenger-day whitelist."""
+    import main
+    from services import access, optional_events
+    cases = []
+    for kind in ('explained', 'declined', 'real', 'optional', 'hidden'):
+        for split in (False, True):
+            events = solo_pair()
+            if kind == 'declined':
+                records = db.settle(events, PAX, [choice(SAM, 'soccer', 'piano')])
+            elif kind == 'optional':
+                events[1].app_config = {'is_optional': True}
+                optional_events.record_decision(events[1], 'skip')
+                optional_events.stamp_decisions(events)
+                records = db.find(events, PAX)
+            else:
+                records = db.settle(events, PAX, [])
+            if split:
+                events += [events[1].model_copy(update={
+                    'id': 'piano_' + leg, 'original_event_id': 'piano', 'event_type': leg})
+                           for leg in ('dropoff', 'pickup')]
+            cache = cache_for(events, records, {'soccer': 'd'} if kind != 'real' else {},
+                              ['piano'], passengers=[p.model_dump() for p in PAX])
+            if kind == 'hidden':
+                cache['events'] = [e for e in cache['events'] if e['id'] != 'soccer']
+            member = {'id': 'sam-member', 'name': 'Sam', 'role': 'adult', 'passenger_id': SAM}
+            with (mock.patch.object(storage, 'get_member', return_value=member),
+                  mock.patch.object(storage, 'get_all_passengers', return_value=cache['passengers']),
+                  mock.patch.object(access, 'cached_schedule', return_value=deepcopy(cache)),
+                  mock.patch.object(storage, 'get_member_by_driver_id', return_value=None)):
+                day = main.member_day(member['id'], DAY.date().isoformat())
+            cases.append(dict(kind=kind, split=split, day=day, schedule=cache))
+            storage.optional_decisions_table.truncate()
+    return cases
+
+def scenario_member_day_payload():
+    for case in member_day_cases():
+        ride = next(r for r in case['day']['rides'] if r['id'] == 'piano')
+        kind = case['kind']
+        check(ride.get('gap_explained') == (kind in ('explained', 'declined')),
+              f"{kind}: real member_day carries explanation")
+        check(ride.get('double_booked') == (kind in ('explained', 'declined', 'real')),
+              f"{kind}: only visible questions label the ride")
+        check(ride.get('not_going') == ([SAM] if kind == 'declined' else []),
+              f"{kind}: decline survives whitelist")
+        check(ride['optional_decision'] == ('skip' if kind in ('declined', 'optional') else None),
+              f"{kind}: skip decision survives without making mandatory events optional")
+        if case['split']:
+            check(all(l.get('gap_explained') == ride['gap_explained']
+                      for l in ride['legs']), f'{kind}: legs carry explanation too')
 
 def scenario_server_consumers():
     events = solo_pair(); records = db.find(events, PAX)
@@ -36,7 +88,11 @@ def scenario_renderers():
     dash=(ROOT/'templates/dashboard.html').read_text(encoding='utf-8')
     sources='\n'.join(function_body(agenda,n) for n in ['_agRowEsc','_agRowBadgeHtml','_agRowFmtTime','_agRowPassengerDots','agendaEventRow'])
     sources+='\n'+pure_source('pwa_clock.js',['pwaClockSuffix'])+'\n'+pure_source('pwa_myday.js',['pwaNeedsYou'])
-    sources+='\n'+function_body(app,'renderOptionalDecisionRow')+'\n'+function_body(app,'undoDoubleBooking')
+    sources+='\n'+function_body(app,'renderOptionalDecisionRow')+'\n'+function_body(app,'undoDoubleBooking')+'\n'+function_body(app,'refreshAfterDoubleBooking')
+    sources+='\n'+function_body(app,'renderMyDayCard')
+    child=(ROOT/'static/pwa_child_shell.js').read_text(encoding='utf-8')
+    sources+='\n'+function_body(child,'pwaChildRenderDay')
+    sources+='\nconst rideCases='+json.dumps(member_day_cases())+';\n'
     packing=(ROOT/'templates/components/packing_card.html').read_text(encoding='utf-8')
     sources+='\n'+function_body(packing.replace('            pkRowHtml(b) {', 'function pkRowHtml(b) {'), 'pkRowHtml')
     timeline=(ROOT/'templates/components/schedule_timeline.html').read_text(encoding='utf-8')
@@ -60,11 +116,48 @@ assert(pkRowHtml.call(packingContext,{kind:'event',title:'Piano',start:'2027-01-
 const event={...data.events[0],title:'Piano',start:'2027-01-02T17:00:00'};
 assert(!pwaNeedsYou({canAssign:true,unassigned:[event],schedule:data},new Date('2027-01-02T08:00:00')).some(c=>c.kind==='needs_driver'));
 assert(pwaNeedsYou({canAssign:true,unassigned:[event],schedule:{...data,assignments:{}}},new Date('2027-01-02T08:00:00')).some(c=>c.kind==='needs_driver'));
-let scheduleData={...data,double_bookings:[{key:'k',state:'settled',options:[{event_id:'gap'}]}]};
-const currentMemberRole=()=> 'parent', apiBase='/ingress/', memberToken=()=> 'token';
-assert(renderOptionalDecisionRow({id:'gap',optional_decision:'skip',not_going:['p']}).includes('undoDoubleBooking'));
-assert(renderOptionalDecisionRow({id:'gap',optional_decision:'skip',not_going:[]}).includes('decideOptional'));
-let url,refreshed=0; const fetchSchedule=()=>{refreshed++}, renderMyDay=async()=>{};
+let scheduleData, role='parent';
+const currentMemberRole=()=> role, apiBase='/ingress/', memberToken=()=> 'token';
+const mfEscape=s=>String(s || ''), formatTime=s=>s, pwaLocalIso=s=>s, pwaAllowed=()=>true;
+const pwaChildStage=()=> 'navigator', selectedMemberId='sam-member', selectedDriverId=null;
+const membersData=[{id:selectedMemberId,name:'Sam'}], kidCan=()=>false, pwaChildPlan=false;
+const pwaChildDayNav=()=>'', pwaIcon=()=>'', renderStatusBanner=()=>'', renderDueSoonSection=()=>'', kidHorizonDays=()=>0;
+let pwaChildDay;
+for (const c of rideCases) {
+  scheduleData=c.schedule;
+  const ride=c.day.rides.find(r=>r.id==='piano');
+  for (role of ['parent','adult','child']) {
+    const html=renderMyDayCard(ride);
+    if (c.kind==='explained') {
+      assert(html.includes('Double-booked'), 'My Day explained gap');
+      assert(!html.includes('Needs driver') && !html.includes('Needs a driver'), 'no explained red alarm');
+      assert(html.includes('text-amber-300'), 'explained gap is amber');
+    } else if (c.kind==='declined') {
+      assert(html.includes('Not going'), 'My Day declined');
+      assert.equal(html.includes('undoDoubleBooking'), role!=='child', 'adult-only Undo');
+      assert(!html.includes('Needs driver') && !html.includes('Needs a driver'), 'no declined alarm');
+    } else if (c.kind==='optional') {
+      assert(html.includes('Skipped today') && html.includes('decideOptional'), 'ordinary optional skip unchanged');
+    } else {
+      assert(html.includes('Needs driver') || html.includes('Needs a driver'), 'real gap stays red');
+      assert(!html.includes('Double-booked'), 'hidden question never labels a ride');
+    }
+  }
+  const childHtml=pwaChildRenderDay({data:{...c.day,rides:[ride]},routineData:{items:[]},programItems:{timed:[],rest:''},balance:null,offset:1,date:c.day.date});
+  if (c.kind==='explained') {
+    assert(childHtml.includes('Double-booked'), 'child explained gap');
+    assert(!childHtml.includes('Driver not assigned yet'), 'child suppresses explained alarm');
+  } else if (c.kind==='declined') {
+    assert(childHtml.includes('Not going'), 'child declined label');
+    assert(!childHtml.includes('Driver not assigned yet'), 'child suppresses declined alarm');
+  } else if (['real','hidden'].includes(c.kind)) {
+    assert(childHtml.includes('Driver not assigned yet'), 'child real gap remains');
+  }
+  assert(!childHtml.includes('undoDoubleBooking') && !childHtml.includes('decideOptional'), 'child has no answer buttons');
+}
+role='parent'; scheduleData=rideCases.find(c=>c.kind==='declined').schedule;
+const undoId='piano', undoKey=scheduleData.double_bookings[0].key;
+let url,refreshed=0; let currentView='myday'; const painted=[]; const fetchSchedule=async()=>{refreshed++}, renderMyDay=async force=>{painted.push([refreshed,force])};
 global.fetch=async (u,o)=>{url=u;assert.equal(o.headers['X-Member-Token'],'token');return {ok:true,json:async()=>({record:{}})}};
 const elements={}; document.getElementById=id=>(elements[id]||={innerHTML:'',classList:{remove(){},add(){}}});
 const targetContainerId='wall',readOnly=true,kiosk=true,dateFilter=null;
@@ -88,12 +181,15 @@ assert(!elements['diagnostics-list'].innerHTML.includes('needs a driver'));
 currentData.diagnostics.gap.d={type:'passenger_conflict',action:'prompt_drop_passenger',conflicting_passenger_id:'p',conflicting_passenger_name:'Sam'};
 DIAGNOSTICS
 assert(elements['diagnostics-list'].innerHTML.includes('Drop Sam'));
-(async()=>{await undoDoubleBooking('gap');assert(url.endsWith('/k/undo'));assert.equal(refreshed,1);console.log('surface renderers passed')})().catch(e=>{console.error(e);process.exit(1)});
+(async()=>{await undoDoubleBooking(undoId);assert(url.endsWith('/'+undoKey+'/undo'));assert.equal(refreshed,1);
+ assert.deepEqual(painted,[[1,true]],'My Day rereads the day after an undo, not its cached cards');
+ currentView='family';await refreshAfterDoubleBooking();assert.equal(painted.length,1,'another page is not repainted');console.log('surface renderers passed')})().catch(e=>{console.error(e);process.exit(1)});
 """.replace('DIAGNOSTICS','{'+diagnostic+'}').replace('WALL_PANEL','{'+wall_panel+'}')
     result = subprocess.run(['node','-',str(ROOT/'static/double_booking.js'),str(ROOT/'tests/double_booking_cases.json')],input=sources+'\n'+script,capture_output=True,text=True,encoding='utf-8',timeout=30)
     check(result.returncode == 0, result.stderr)
     print(result.stdout)
 
 if __name__ == '__main__':
+    scenario_member_day_payload(); print('ok member day payload')
     scenario_server_consumers(); print('ok server consumers')
     scenario_renderers(); print('ok renderers')

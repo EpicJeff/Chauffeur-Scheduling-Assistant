@@ -96,7 +96,12 @@ window.DoubleBooking = (() => {
     });
     Object.entries(legs).forEach(([id, ids]) => { if (ids.every(i => covered.has(i))) covered.add(id); });
     const explained = new Set();
-    recordsFor(data, ev).filter(r => r.state === 'open').forEach(r => {
+    recordsFor(data, ev).forEach(r => {
+      if (r.state === 'settled' && (r.not_going || []).includes(ev.original_event_id || leg(ev.id))) {
+        explained.add(String(r.person_id));
+        return;
+      }
+      if (r.state !== 'open') return;
       const option = r.options.find(o => leg(o.event_id) === leg(ev.original_event_id || ev.id));
       if (option && (option.conflicts_with || []).some(id => covered.has(id)
           && !(r.assumed || []).includes(id) && !(r.not_going || []).includes(id))) explained.add(String(r.person_id));

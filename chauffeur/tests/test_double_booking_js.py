@@ -92,6 +92,8 @@ const ev={id:'EventID'}, clicked=ev, currentData=scheduleData;
 const isReadOnly=false,isKiosk=false,apiBase='/ingress/';
 let role='parent',refetched=0;
 const currentMemberRole=()=>role,memberToken=()=>'phone-token',fetchSchedule=()=>{refetched++;};
+let currentView='family'; const renderMyDay=async()=>{};
+REFRESH_AFTER
 eval(PHONE); assert(db.innerHTML.includes('<button')); assert.equal(binding.headers()['X-Member-Token'],'phone-token'); binding.onChange(); assert.equal(refetched,1);
 for (const viewer of ['child','helper','guest']) {role=viewer; eval(PHONE); assert(!db.innerHTML.includes('<button'));}
 location.search='?panel=true'; role='parent'; eval(PHONE); assert(!db.innerHTML.includes('<button')); location.search='';
@@ -140,6 +142,8 @@ console.log('dashboard, calendar, phone panels, attendance chips, chat case, fin
 '''
     for name, block in [('PHONE', phone_block), ('DASH', dash_block), ('CAL', cal_block), ('CHIPS', chips), ('CARD', render_card), ('BADGE', badge_block), ('EVENTROW', event_row)]:
         probe = probe.replace(name, json.dumps(block))
+    refresh = app[app.index('        async function refreshAfterDoubleBooking()'):app.index('        async function undoDoubleBooking(')]
+    probe = probe.replace('REFRESH_AFTER', refresh)
     subprocess.run(['node', '-e', probe, str(ROOT / 'static/double_booking.js'), str(ROOT / 'static/situations.js')], check=True)
 
 

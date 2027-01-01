@@ -271,6 +271,11 @@ def explains_unassigned(event_id: str, cache: dict) -> bool:
     covered.update(parent for parent, ids in legs.items() if ids <= covered)
     explained = set()
     for r in cache.get('double_bookings', []):
+        # Answers reach the cache before the replacement solve. Its old
+        # unassigned list can still contain the occurrence just declined.
+        if r['state'] == 'settled' and original_id in (r.get('not_going') or []):
+            explained.add(r['person_id'])
+            continue
         if r['state'] != 'open':
             continue
         option = next((o for o in r['options'] if o['event_id'] == original_id), None)
@@ -305,18 +310,52 @@ def resolve_finding(key, how, member_id=None):
 
 
 def reconcile_choices(payload):
-    """Close questions answered during a refresh, without changing its solve."""
+    """Match questions to choices at write time, without changing the solve.
+
+    Call under db_lock, together with the cache write. Start with each full
+    chain and rebuild its remaining questions so an undo also removes stale
+    descendants. Each answer removes at least one option; the work is bounded
+    by the number of occurrences in those chains.
+    """
     choices = storage.get_double_booking_choices()
     events = {e['id']: e for e in payload.get('events', [])}
-    for record in payload.get('double_bookings', [])[:]:
-        if record['state'] != 'open' or not all(o['event_id'] in events for o in record['options']):
+    records = payload.get('double_bookings', [])
+    option_ids = lambda r: {o['event_id'] for o in r['options']}
+    pending = [r for r in records if not any(
+        r['person_id'] == parent['person_id'] and option_ids(r) < option_ids(parent)
+        for parent in records)]
+    limit = sum(len(r['options']) for r in pending)
+    reconciled, seen = [], set()
+    for _ in range(limit):
+        if not pending:
+            break
+        record, *pending = pending
+        if record['key'] in seen:
             continue
-        for option in record['options']:
+        seen.add(record['key'])
+        if not all(o['event_id'] in events for o in record['options']):
+            reconciled.append(record)
+            continue
+        current = dict(record, state='open', picked=None, not_going=[])
+        # Keep the stored answer order, as settle does. A later answer in
+        # the remainder must not take over the original chain's Undo key.
+        for row in choices:
+            if row.get('person_id') != record['person_id']:
+                continue
+            option = next((o for o in record['options']
+                           if _matches(events[o['event_id']], row, 'picked')), None)
+            if not option:
+                continue
             dropped = [eid for eid in option['conflicts_with'] if any(
-                row.get('person_id') == record['person_id']
-                and _matches(events[option['event_id']], row, 'picked')
-                and _matches(events[eid], row, 'dropped') for row in choices)]
+                choice.get('person_id') == record['person_id']
+                and _matches(events[option['event_id']], choice, 'picked')
+                and _matches(events[eid], choice, 'dropped') for choice in choices)]
             if dropped:
-                record.update(state='settled', picked=option['event_id'], not_going=dropped, assumed=[])
-                payload['double_bookings'].extend(remaining_questions(record, events, payload.get('passengers', [])))
+                current.update(state='settled', picked=option['event_id'], not_going=dropped, assumed=[])
+                pending.extend(remaining_questions(current, events, payload.get('passengers', [])))
                 break
+        if current['state'] == 'open' and record['state'] == 'settled':
+            reopened = remaining_questions(current, events, payload.get('passengers', []))
+            current['assumed'] = next((r['assumed'] for r in reopened if r['key'] == current['key']), [])
+        reconciled.append(current)
+    payload['double_bookings'] = reconciled

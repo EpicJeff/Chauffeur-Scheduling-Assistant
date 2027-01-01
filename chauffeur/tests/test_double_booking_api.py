@@ -120,6 +120,48 @@ def scenario_routes_refuse_roles_and_bad_choices():
         check(client.post(f'/api/double-bookings/{key}/choose', json={'event_id': 'karate'}).status_code == 400, 'outside question')
 
 
+def scenario_range_refresh_reconciles_under_save_lock():
+    fresh()
+    events = solo_pair()
+    records = db.find(events, PAX)
+    storage.set_cached_schedule(cache_for(events, records))
+    real_settle, real_reconcile = db.settle, db.reconcile_choices
+    answered = False
+    def answer_after_snapshot(*args):
+        nonlocal answered
+        result = real_settle(*args)
+        if not answered:
+            answered = True
+            check(db.choose(records[0]['key'], 'soccer')['status'] == 'success', 'late range answer')
+        return result
+    def reconcile(payload):
+        check(storage.db_lock._is_owned(), 'range reconcile and save share the DB lock')
+        with mock.patch('solver.matcher.solve_schedule', side_effect=AssertionError('must not solve')):
+            real_reconcile(payload)
+    with (
+        mock.patch.object(storage, 'get_settings', return_value={
+            'calendar_ids': [SAM], 'suggested_routes_enabled': False}),
+        mock.patch.object(storage, 'get_all_passengers', return_value=[p.model_dump() for p in PAX]),
+        mock.patch.object(storage, 'get_all_drivers', return_value=[
+            {'id': 'd1', 'name': 'Dana', 'color_code': '#123456', 'calendar_ids': [], 'hashtags': []}]),
+        mock.patch.object(main.calendar, 'fetch_upcoming_events', side_effect=lambda *a, **kw: deepcopy(events)),
+        mock.patch.object(main.calendar, 'get_calendar_metadata', return_value={}),
+        mock.patch.object(maps, 'get_home_location', return_value='Offline home'),
+        mock.patch.object(maps, 'prime_matrix_cache', return_value=None),
+        mock.patch.object(main, 'trigger_background_refresh'),
+        mock.patch.object(db, 'settle', side_effect=answer_after_snapshot),
+        mock.patch.object(db, 'reconcile_choices', side_effect=reconcile) as reconciled,
+        mock.patch('requests.sessions.Session.request', side_effect=AssertionError('unexpected HTTP')),
+    ):
+        date = DAY.date().isoformat()
+        result = main._refresh_schedule_logic_impl(date, date)
+        check('error' not in result, str(result))
+        check(reconciled.called, 'custom-range saves reconcile too')
+        saved = storage.get_custom_schedule(date, date)['schedule']
+        check(all(r['state'] == 'settled' for r in saved['double_bookings']), 'range keeps late answer')
+        check(saved['double_bookings'] == result['double_bookings'], 'returned and saved questions agree')
+
+
 def scenario_watcher_and_cards():
     fresh()
     events = solo_pair()

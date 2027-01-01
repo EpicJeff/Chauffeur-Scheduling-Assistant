@@ -1561,6 +1561,9 @@ def _schedule_slice(day: datetime.date, sched: dict, drivers=None,
 
     events = [e for e in (sched.get('events') or []) if in_range(e.get('start'))]
     keep = {e.get('id') for e in events}
+    assist_assignments = {k: v for k, v in (sched.get('assist_assignments') or {}).items()
+                          if k in keep}
+    contact_ids = set(assist_assignments.values())
 
     def prune(edges):
         out = {}
@@ -1583,8 +1586,9 @@ def _schedule_slice(day: datetime.date, sched: dict, drivers=None,
         'events': events,
         'double_bookings': double_booking.visible_records(sched.get('double_bookings', []), events),
         'passengers': [{k: p.get(k) for k in ('id', 'name', 'calendar_ids')} for p in sched.get('passengers', [])],
-        'assist_assignments': {k: v for k, v in (sched.get('assist_assignments') or {}).items() if k in keep},
-        'assist_contacts': sched.get('assist_contacts') or [],
+        'assist_assignments': assist_assignments,
+        'assist_contacts': [{k: c.get(k) for k in ('id', 'name', 'relation_label', 'color_code')}
+                            for c in (sched.get('assist_contacts') or []) if c.get('id') in contact_ids],
         'scheduled_errands': errands,
         'assignments': {k: v for k, v in (sched.get('assignments') or {}).items()
                         if k in keep},

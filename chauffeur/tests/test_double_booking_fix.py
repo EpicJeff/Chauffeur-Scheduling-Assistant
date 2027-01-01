@@ -6,7 +6,7 @@ import subprocess
 from copy import deepcopy
 from unittest import mock
 from harness import check
-from test_double_booking import solo_pair, PAX, cache_for, DAY
+from test_double_booking import solo_pair, PAX, cache_for, DAY, ev, SAM
 from services import double_booking as db, family_day, home_board, storage
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -44,6 +44,23 @@ def scenario_family_and_slice():
     piano = next(b for b in blocks if b.get('event_id') == 'piano')
     check(piano['not_going'] and not piano['needs_driver'], 'declined event stays without alarm')
 
+def scenario_wall_contacts_are_only_drawing_fields():
+    events = solo_pair()
+    outside = ev('tomorrow', 40, 41, [SAM], 'Elsewhere')
+    cache = cache_for(events + [outside], db.find(events, PAX),
+        assist_assignments={'piano': 'kept', 'tomorrow': 'outside'},
+        assist_contacts=[dict(id=cid, name=cid.title(), relation_label='Neighbour',
+                             color_code='#123456', phone='555-0100',
+                             email='test@example.invalid', notes='Private note')
+                         for cid in ('kept', 'outside', 'unused')])
+    sliced = home_board._schedule_slice(DAY.date(), cache)
+    check(sliced['assist_assignments'] == {'piano': 'kept'}, 'only kept coverage')
+    check(sliced['assist_contacts'] == [{k: cache['assist_contacts'][0][k]
+          for k in ('id', 'name', 'relation_label', 'color_code')}],
+          'wall receives only the used contact and drawing fields')
+    check(not any({'phone', 'email', 'notes'} & c.keys()
+                  for c in sliced['assist_contacts']), 'no private contact fields')
+
 def scenario_shared_rules():
     cases = json.loads((ROOT / 'tests/double_booking_cases.json').read_text())
     for c in cases:
@@ -65,6 +82,39 @@ def scenario_refresh_race():
     check(db.choose(record['key'], 'soccer')['status'] == 'success', 'tap while refresh holds old data')
     db.reconcile_choices(payload)
     check(payload['double_bookings'][0]['state'] == 'settled', 'late refresh keeps tap settled')
+
+def scenario_undo_during_refresh():
+    events = solo_pair(); record = db.find(events, PAX)[0]
+    storage.set_cached_schedule(cache_for(events, [record]))
+    check(db.choose(record['key'], 'soccer')['status'] == 'success', 'answer before refresh')
+    solved = deepcopy(events)
+    payload = cache_for(solved, db.settle(solved, PAX, storage.get_double_booking_choices()),
+                        passengers=[p.model_dump() for p in PAX])
+    check(db.undo(record['key'])['status'] == 'success', 'undo during refresh')
+    before = deepcopy(payload['events'])
+    with mock.patch('solver.matcher.solve_schedule', side_effect=AssertionError('must not solve')):
+        db.reconcile_choices(payload)
+    check(payload['double_bookings'][0]['state'] == 'open', 'late refresh preserves undo')
+    check(payload['double_bookings'][0]['picked'] is None
+          and payload['double_bookings'][0]['not_going'] == [], 'undo clears answer')
+    check(payload['events'] == before, 'reconciliation never changes solved events')
+
+def scenario_two_answers_during_refresh():
+    events = [ev('a', 15, 17, [SAM], 'One'), ev('b', 16, 18, [SAM], 'Two'),
+              ev('c', 17.5, 19, [SAM], 'Three'), ev('d', 18.5, 20, [SAM], 'Four')]
+    storage.double_booking_choices_table.truncate()
+    records = db.find(events, PAX)
+    payload = cache_for(events, deepcopy(records), passengers=[p.model_dump() for p in PAX])
+    storage.set_cached_schedule(cache_for(events, records))
+    check(db.choose(records[0]['key'], 'a')['status'] == 'success', 'first answer during refresh')
+    second = next(r for r in storage.get_cached_schedule()['double_bookings'] if r['state'] == 'open')
+    check(db.choose(second['key'], 'c')['status'] == 'success', 'second answer during refresh')
+    expected = storage.get_cached_schedule()['double_bookings']
+    with mock.patch('solver.matcher.solve_schedule', side_effect=AssertionError('must not solve')):
+        db.reconcile_choices(payload)
+        check(payload['double_bookings'] == expected, 'refresh keeps both chained answers')
+        db.reconcile_choices(payload)
+    check(payload['double_bookings'] == expected, 'repeated reconciliation is stable')
 
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
