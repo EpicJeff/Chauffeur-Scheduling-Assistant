@@ -719,7 +719,7 @@
                                          passengers: b.passengers || [] } }
                     : { title: b.title, start: b.start, end: b.end,
                         extendedProps: Object.assign(
-                            { rawColor: b.color, passengers: b.passengers || [] },
+                            { doubleBooked: !!b.double_booked, gapExplained: !!b.gap_explained, nobodyGoing: !!b.not_going, notGoingNames: b.not_going_names || [], rawColor: b.color, passengers: b.passengers || [] },
                             b.covered_by ? { assistName: b.covered_by } : {},
                             // The agenda's own unsolved-ride vocabulary —
                             // red "Needs driver" / amber "Conflict" badge
@@ -891,7 +891,7 @@
                 return {
                     id: b.event_id, title: b.title, start: b.start, end: b.end,
                     extendedProps: Object.assign(
-                        { rawColor: b.color, passengers: b.passengers || [],
+                        { doubleBooked: !!b.double_booked, gapExplained: !!b.gap_explained, nobodyGoing: !!b.not_going, notGoingNames: b.not_going_names || [], rawColor: b.color, passengers: b.passengers || [],
                           // Same dialog, same answers. It opened saying "Not
                           // assigned / No location provided" and no
                           // description over a practice window whose steps

@@ -3600,7 +3600,9 @@
                     ${rideButton('Message', `messageMember(${JSON.stringify(d.member_id)}, ${JSON.stringify('driving ' + (rideTitle || ''))})`,
                         'text-xs font-bold px-2.5 py-1.5 rounded-lg bg-blue-600 text-white active:bg-blue-700')}`;
             };
-            if (r.legs && r.legs.length) {
+            if (r.optional_decision === 'skip' && (r.not_going || []).length) {
+                driverRow = '';
+            } else if (r.legs && r.legs.length) {
                 const legRow = (l) => {
                     const lbl = l.type === 'dropoff' ? 'Dropoff' : 'Pickup';
                     const t = formatTime(l.start);
@@ -3670,7 +3672,7 @@
                     <span class="text-xs font-black uppercase text-amber-300">🎒 Bring</span>
                     ${r.prep.map(p => `<span class="text-xs font-bold bg-amber-500/10 text-amber-200 border border-amber-500/30 px-2 py-0.5 rounded-full">${mfEscape(p)}</span>`).join('')}
                 </div>` : ''}
-                ${r.optional ? renderOptionalDecisionRow(r) : ''}
+                ${r.optional || (r.optional_decision === 'skip' && (r.not_going || []).length) ? renderOptionalDecisionRow(r) : ''}
                 ${driverRow}
                 ${momentBtn}
             </div>`;
@@ -3708,6 +3710,10 @@
                     ${btn('Undo', 'clear', 'bg-gray-800 text-gray-300 border border-gray-700 active:bg-gray-700')}
                 </div>`;
             }
+            if (r.optional_decision === 'skip' && (r.not_going || []).length) {
+                const record = window.DoubleBooking && DoubleBooking.recordsFor(scheduleData, r).find(q => q.state === 'settled');
+                return `<div class="flex items-center gap-2 mt-2 opacity-60"><span class="text-xs text-gray-400">Not going</span>${record && DoubleBooking.canAnswer(currentMemberRole()) ? `<button onclick="undoDoubleBooking('${String(r.id).replace(/'/g, '&#39;')}')" class="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-gray-800 text-gray-300">Undo</button>` : ''}</div>`;
+            }
             if (r.optional_decision === 'skip') {
                 return `<div class="flex items-center gap-2 mt-2">
                     <span class="text-xs font-black uppercase text-purple-300 bg-purple-500/10 border border-purple-500/40 px-2 py-1 rounded-full">Skipped today</span>
@@ -3718,6 +3724,16 @@
                 ${btn('Going ✓', 'attend', 'bg-green-600 text-white active:bg-green-700')}
                 ${btn('Skip today', 'skip', 'bg-gray-800 text-purple-300 border border-purple-500/40 active:bg-gray-700')}
             </div>`;
+        }
+
+        async function undoDoubleBooking(eventId) {
+            const record = DoubleBooking.recordsFor(scheduleData, eventId).find(r => r.state === 'settled');
+            if (!record) return;
+            try {
+                await DoubleBooking.undoRecord(record, {base:apiBase,
+                    headers:() => ({'X-Member-Token':memberToken()}), onChange:() => fetchSchedule(false, true)});
+                await renderMyDay();
+            } catch (e) { showGlobalAlert(e.message); }
         }
 
         async function decideOptional(eventId, decision) {

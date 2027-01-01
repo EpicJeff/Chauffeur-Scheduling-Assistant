@@ -2843,7 +2843,7 @@ def update_double_booking_cached_record(record, remaining=()):
 def get_double_booking_context(key):
     """A question can also be on a cached range outside the routine horizon."""
     with db_lock:
-        schedules = [get_cached_schedule()]
+        schedules = [get_cached_schedule() or {}]
         for table in (custom_schedules_table, daily_schedules_table):
             schedules.extend(row.get('schedule') or {} for row in table.all())
         record = next((r for schedule in schedules for r in schedule.get('double_bookings', [])

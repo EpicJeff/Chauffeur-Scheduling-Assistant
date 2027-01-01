@@ -430,7 +430,7 @@ def settle_double_booking(person: str, event_name: str, target_date: str = 'toda
         pax, _ = _match_person(person, storage.get_all_passengers())
         pid = (pax or {}).get('id')
     event_id = ev.get('original_event_id') or ev['id']
-    records = (storage.get_cached_schedule() or {}).get('double_bookings', [])
+    records = (access.cached_schedule(_calendar_viewer.get()) or {}).get('double_bookings', [])
     records = sorted(records, key=lambda r: r['state'] != ('settled' if undo else 'open'))
     record = next((r for r in records if str(r['person_id']) == str(pid)
                    and any(o['event_id'] == event_id for o in r['options'])), None)
@@ -3114,12 +3114,17 @@ def negotiate_day(day: str = None, event_title: str = None,
     date_str = _parse_fuzzy_date(day).isoformat()
     cache = _st.get_cached_daily_schedule(date_str) or {}
     sched = cache.get('schedule') or {}
+    from services import double_booking
     broken = list(sched.get('true_unassigned') or [])
     if event_title:
         wanted = event_title.strip().lower()
         events = {str(e.get('id')): e for e in (sched.get('events') or [])}
         broken = [b for b in broken
                   if wanted in (events.get(str(b), {}).get('title') or '').lower()]
+    waiting = [b for b in broken if double_booking.explains_unassigned(str(b), sched)]
+    broken = [b for b in broken if b not in waiting]
+    if not broken and waiting:
+        return {'status': 'success', 'message': 'The double-booked question is waiting for an answer.'}
     if not broken:
         return {'status': 'success',
                 'message': f"Nothing on {date_str} needs a deal — it all covers."}

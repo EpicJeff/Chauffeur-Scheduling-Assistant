@@ -29,7 +29,7 @@ Out of scope: noticing things at home from live device events; learning from pas
 
 ## 2. Settle the event not picked
 
-Owner's decision, 2027-01-01: **not going**. That person, that day only. Others still go and still get a driver. With nobody left, the event needs no driver and stays on the calendar, marked as not going. Google Calendar is not touched and nobody is messaged. The existing Cancel button stays for an event that is really off.
+Owner's decision, 2027-01-01: **not going**. That person, that day only. Others still go and still get a driver. With nobody left, the event needs no driver and stays on the calendar, marked as not going. Google Calendar is not touched and nobody is asked anything. If the new plan changes a drive today or tomorrow, the usual "Schedule Updated" notice still goes out (found in review, 2027-01-01). The existing Cancel button stays for an event that is really off.
 
 How it is kept:
 

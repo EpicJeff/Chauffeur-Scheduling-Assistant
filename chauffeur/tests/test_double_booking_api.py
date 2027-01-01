@@ -19,12 +19,17 @@ def fresh():
 
 
 def scenario_refresh_answers_and_undo():
-    for shape in ('solo', 'mixed', 'shared', 'parent'):
+    for shape in ('solo', 'mixed', 'shared', 'parent', 'utc'):
         fresh()
         people_a = [SAM, KIM] if shape in ('shared', 'parent') else [SAM]
-        people_b = [SAM] if shape == 'solo' else [SAM, LEE]
+        people_b = [SAM] if shape in ('solo', 'utc') else [SAM, LEE]
         original = [ev('soccer', 17, 18.5, people_a, 'Field'),
                     ev('piano', 17.25, 18, people_b, 'Studio')]
+        if shape == 'utc':
+            for e in original:
+                e.start = (e.start + datetime.timedelta(hours=3)).astimezone(datetime.timezone.utc)
+                e.end = (e.end + datetime.timedelta(hours=3)).astimezone(datetime.timezone.utc)
+            check(original[0].start.date() > DAY.date(), 'evening pair crosses UTC day')
         for e in original:
             e.calendar_ids = ['cal-' + c for c in e.calendar_ids]
             e.app_config = {'driver_attendance_mode': 'stay'}
@@ -70,6 +75,11 @@ def scenario_refresh_answers_and_undo():
             expected = 2 if shape == 'mixed' else 1
             check(len(before['assignments']) == expected, f'{shape}: initial assignments')
             check(len(before['unassigned']) == (0 if shape == 'mixed' else 1), f'{shape}: initial unassigned')
+            if shape == 'utc':
+                record = before['double_bookings'][0]
+                check(record['date'] == DAY.date().isoformat(), 'refresh question uses household day')
+                check(db.visible_records([record], before['events']), 'encoded UTC question remains visible')
+                check(storage.get_cached_daily_schedule(DAY.date().isoformat())['schedule']['double_bookings'], 'local daily cache carries UTC question')
             key = before['double_bookings'][0]['key']
             response = client.post(f'/api/double-bookings/{key}/choose', json={'event_id': 'piano'})
             check(response.status_code == 200, response.text)
@@ -105,6 +115,7 @@ def scenario_routes_refuse_roles_and_bad_choices():
                 for action in ('choose', 'undo'):
                     response = client.post(f'/api/double-bookings/{key}/{action}', json={'event_id': 'soccer'})
                     check(response.status_code == 403, f'{role} {action}: {response.text}')
+                    check(response.json()['detail'] == 'Only a parent or adult can answer this.', 'answer refusal has its own wording')
         check(client.post('/api/double-bookings/unknown/undo', json={}).status_code == 404, 'unknown key')
         check(client.post(f'/api/double-bookings/{key}/choose', json={'event_id': 'karate'}).status_code == 400, 'outside question')
 

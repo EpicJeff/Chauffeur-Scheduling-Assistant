@@ -173,6 +173,7 @@ function pwaNeedsYou(inputs, now, opts = {}) {
         horizon.setDate(horizon.getDate() + 7);
         const seen = new Set();
         for (const event of list(inputs.unassigned).slice().sort((a, b) => new Date(a.start) - new Date(b.start))) {
+            if (typeof DoubleBooking !== 'undefined' && inputs.schedule && DoubleBooking.explainsUnassigned(event, inputs.schedule)) continue;
             const start = pwaNeedDate(event.start);
             if (!start || start < clock || start > horizon || event.canceled || event.cancelled
                 || ['canceled', 'cancelled'].includes(event.status)) continue;
@@ -319,7 +320,7 @@ function pwaNeedsYouInputs(brief = document.querySelector('#myday-content .pwa-b
     const missionAsks = list(typeof mindMissionAsks !== 'undefined' ? mindMissionAsks : null);
     const threads = list(typeof houseThreads !== 'undefined' ? houseThreads : null);
     const unassigned = list(schedule.true_unassigned || schedule.unassigned).map(event =>
-        typeof event === 'object' ? event : list(schedule.events).find(e => e.id === event)).filter(Boolean);
+        typeof event === 'object' ? event : list(schedule.events).find(e => e.id === event)).filter(Boolean).filter(e => !(window.DoubleBooking && DoubleBooking.explainsUnassigned(e, schedule)));
     const packing = [], packed = new Set(list(schedule.prep_confirmed)), seenPacking = new Set();
     const completed = new Set(list(schedule.completed_drives)), now = Date.now();
     const baseId = id => String(id || '').replace(/_(dropoff|pickup)$/, '');

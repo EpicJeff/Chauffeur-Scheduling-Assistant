@@ -1552,6 +1552,7 @@ def _schedule_slice(day: datetime.date, sched: dict, drivers=None,
     to leave a gap where it is: a timeline with the day's other drives silently
     removed reads as a free afternoon.
     """
+    from services import double_booking
     last = day + datetime.timedelta(days=max(1, days) - 1)
 
     def in_range(value) -> bool:
@@ -1580,6 +1581,10 @@ def _schedule_slice(day: datetime.date, sched: dict, drivers=None,
 
     return {
         'events': events,
+        'double_bookings': double_booking.visible_records(sched.get('double_bookings', []), events),
+        'passengers': [{k: p.get(k) for k in ('id', 'name', 'calendar_ids')} for p in sched.get('passengers', [])],
+        'assist_assignments': {k: v for k, v in (sched.get('assist_assignments') or {}).items() if k in keep},
+        'assist_contacts': sched.get('assist_contacts') or [],
         'scheduled_errands': errands,
         'assignments': {k: v for k, v in (sched.get('assignments') or {}).items()
                         if k in keep},
@@ -2532,6 +2537,10 @@ def _tile_calendar(now, sched=None, settings=None, config=None, viewer=access.HO
             if d in days:
                 days[d].append(row)
 
+        from services import double_booking
+        open_double_booked = {o['event_id'] for r in double_booking.visible_records(
+            sched.get('double_bookings', []), sched.get('events', [])) if r['state'] == 'open'
+            for o in r['options']}
         for ev in (sched.get('events') or []):
             # The trip's own span event covers every day of the trip and would
             # print on all five cards. The trips tile is where a trip belongs.
@@ -2547,6 +2556,10 @@ def _tile_calendar(now, sched=None, settings=None, config=None, viewer=access.HO
             end = _parse(ev.get('end')) or start
             d_id = assignments.get(ev.get('id'))
             d = drivers.get(d_id) if d_id and not str(d_id).startswith('ghost_') else None
+            nobody_going = ev.get('optional_decision') == 'skip' and bool(ev.get('not_going'))
+            explained = double_booking.explains_unassigned(ev.get('id'), sched)
+            needs_driver = ev.get('id') in unassigned and not explained and not nobody_going
+            double_booked = (ev.get('original_event_id') or ev['id']) in open_double_booked
             place(start.date(), {
                 'title': ev.get('title') or 'Event',
                 'at': '' if ev.get('all_day') else _clock(start),
@@ -2557,8 +2570,10 @@ def _tile_calendar(now, sched=None, settings=None, config=None, viewer=access.HO
                 # An unassigned event is the one thing on this tile somebody has
                 # to DO something about, so it is coloured for it rather than
                 # left in the same grey as everything else.
-                'needs_driver': ev.get('id') in unassigned,
-                'color': ('#ef4444' if ev.get('id') in unassigned
+                'needs_driver': needs_driver,
+                'double_booked': double_booked,
+                'not_going': nobody_going,
+                'color': ('#ef4444' if needs_driver
                           else (d or {}).get('color') or '#64748b'),
                 'kind': 'event',
                 # Behind us, on the same reading of the clock the drives side

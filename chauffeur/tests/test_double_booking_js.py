@@ -24,6 +24,7 @@ assert(html.includes('Going to Soccer \u00b7 5:00 PM'));
 assert(html.includes('For now Sam is down for Piano.'));
 assert.equal((html.match(/<button/g)||[]).length,2);
 assert(!D.panelHtml(r,{canAnswer:false}).includes('<button'));
+assert(D.panelHtml(r,{canAnswer:false}).includes('<span>or</span>')); assert(!D.panelHtml(r,{canAnswer:false}).includes('Going to'));
 assert.equal((D.panelHtml({...r, options:[...r.options,{event_id:'c',title:'Third',start:r.options[0].start}]},{canAnswer:true}).match(/<button/g)||[]).length,3);
 const settled = {...r,state:'settled',picked:'PianoID',not_going:['SoccerID']};
 assert(D.panelHtml(settled,{canAnswer:true}).includes('Sam is going to Piano, not Soccer.'));

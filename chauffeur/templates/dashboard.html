@@ -1317,7 +1317,7 @@
 
             const diagnosticsSection = document.getElementById('diagnostics-section');
             const diagnosticsList = document.getElementById('diagnostics-list');
-            if (!dbExplains && currentData.diagnostics && currentData.diagnostics[eventId]) {
+            if (currentData.diagnostics && currentData.diagnostics[eventId]) {
                 const diag = currentData.diagnostics[eventId];
                 const reasonsHtml = Object.entries(diag).map(([driverId, reasonObj]) => {
                     const dName = currentData.drivers?.find(d => d.id === driverId)?.name || driverId;
@@ -1383,7 +1383,7 @@
                     return `
                         <div class="bg-gray-900 border border-yellow-900/50 p-4 rounded-lg flex flex-col space-y-1">
                             <span class="font-bold text-blue-300">${dName}</span>
-                            <span class="text-sm text-gray-300">${text}</span>
+                            <span class="text-sm text-gray-300">${dbExplains ? 'Double-booked' : text}</span>
                             ${actionHtml}
                         </div>
                     `;

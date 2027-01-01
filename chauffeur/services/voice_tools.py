@@ -33,7 +33,7 @@ SPEAKABLE = frozenset({
     'add_errand', 'update_errand', 'delete_errand', 'add_errand_rule', 'delete_errand_rule',
     'set_errand_habits', 'forget_errand_preference', 'update_memory',
     'add_routing_rule', 'delete_routing_rule', 'add_priority_rule', 'delete_priority_rule',
-    'run_solver', 'set_household_status', 'decide_optional_event', 'set_event_optional',
+    'run_solver', 'set_household_status', 'decide_optional_event', 'settle_double_booking', 'set_event_optional',
     'cancel_event', 'restore_event', 'group_events_ride_together', 'ungroup_event',
     'add_trip_accommodation', 'edit_trip_accommodation', 'add_trip_poi', 'edit_trip_poi',
     'clear_trip_itinerary', 'auto_schedule_trip_itinerary', 'schedule_trip_itinerary',

@@ -24354,7 +24354,7 @@ def _resolve_cached_event(event_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Event not found in the current schedule.")
     return ev
 
-def _cancel_actor_refused(request, claimed: Optional[str]) -> Optional[dict]:
+def _cancel_actor_refused(request, claimed: Optional[str], refusal="Only a parent or adult can cancel an event") -> Optional[dict]:
     """Calling an event off (or back on) is a parent/adult act. A resolved
     child/helper/guest is refused; tokenless surfaces (admin dashboard)
     pass — the route guard owns anonymity, same discipline as everywhere."""
@@ -24362,13 +24362,13 @@ def _cancel_actor_refused(request, claimed: Optional[str]) -> Optional[dict]:
     actor = storage.get_member(actor_id) if actor_id else None
     if actor and actor.get('role') in ('child', 'helper', 'guest'):
         raise HTTPException(status_code=403,
-                            detail="Only a parent or adult can cancel an event")
+                            detail=refusal)
     return actor
 
 @app.post('/api/double-bookings/{key}/choose')
 def choose_double_booking_api(key: str, body: dict = Body(default={}), request: Request = None):
     from services import double_booking
-    actor = _cancel_actor_refused(request, body.get('member_id'))
+    actor = _cancel_actor_refused(request, body.get('member_id'), 'Only a parent or adult can answer this.')
     result = double_booking.choose(key, body.get('event_id') or '', (actor or {}).get('id'))
     if result['status'] != 'success':
         raise HTTPException(status_code=result.get('code', 400), detail=result['message'])
@@ -24379,7 +24379,7 @@ def choose_double_booking_api(key: str, body: dict = Body(default={}), request: 
 @app.post('/api/double-bookings/{key}/undo')
 def undo_double_booking_api(key: str, body: dict = Body(default={}), request: Request = None):
     from services import double_booking
-    _cancel_actor_refused(request, body.get('member_id'))
+    _cancel_actor_refused(request, body.get('member_id'), 'Only a parent or adult can answer this.')
     result = double_booking.undo(key)
     if result['status'] != 'success':
         raise HTTPException(status_code=result.get('code', 400), detail=result['message'])
@@ -26763,11 +26763,11 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
     dropped_occurrences = {}
     for event in events:
         for gid in _double_booking.own_ids(event):
-            dropped_occurrences.setdefault((gid, event.start.date()), set()).update(event.not_going or [])
+            dropped_occurrences.setdefault((gid, _double_booking.local_day(event.start)), set()).update(event.not_going or [])
     for did, personal in driver_events_map.items():
         pid = driver_passenger_map.get(str(did))
         personal[:] = [e for e in personal if not (
-            pid and any(pid in dropped_occurrences.get((gid, e.start.date()), set())
+            pid and any(pid in dropped_occurrences.get((gid, _double_booking.local_day(e.start)), set())
                         for gid in _double_booking.own_ids(e)))]
         driver_events_ids[did] = [e.id for e in personal]
     for _ev_id, _pids in conflict_drops.items():
@@ -27218,7 +27218,10 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
 
         if not start_date_str and not end_date_str:
             old_cache = storage.get_cached_schedule() or {}
-            storage.set_cached_schedule(data_payload)
+            with storage.db_lock:
+                _double_booking.reconcile_choices(data_payload)
+                double_bookings[:] = data_payload["double_bookings"]
+                storage.set_cached_schedule(data_payload)
             if not draft:
                 try:
                     _collect_assignment_changes(old_cache, data_payload, overrides)
@@ -27286,7 +27289,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
                 # next routine refresh (how car_assignments kept vanishing).
                 "car_assignments": sched.get("car_assignments", {}),
                 "assist_assignments": sched.get("assist_assignments", {}),
-                "double_bookings": [r for r in double_bookings if any(o['start'][:10] <= date_str <= o['end'][:10] for o in r['options'])],
+                "double_bookings": [r for r in double_bookings if any(_double_booking.local_day(o['start']) <= date_str <= _double_booking.local_day(o['end']) for o in r['options'])],
                 "unassigned": sched.get("unassigned", []),
                 "lateness_warnings": sched.get("lateness_warnings", []),
                 "ghost_assignments": sched.get("ghost_assignments", {}),
@@ -27421,7 +27424,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "assignments": assignments,
             "car_assignments": car_assignments,
             "assist_assignments": daily_assist,
-            "double_bookings": [r for r in double_bookings if any(o['start'][:10] <= date_str <= o['end'][:10] for o in r['options'])],
+            "double_bookings": [r for r in double_bookings if any(_double_booking.local_day(o['start']) <= date_str <= _double_booking.local_day(o['end']) for o in r['options'])],
             "unassigned": unassigned,
             "lateness_warnings": lateness_warnings,
             "ghost_assignments": ghost_assignments,
@@ -27525,7 +27528,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "assignments": base['assignments'],
             "car_assignments": base.get('car_assignments', {}),
             "assist_assignments": base.get('assist_assignments', {}),
-            "double_bookings": [r for r in double_bookings if any(o['start'][:10] <= date_str <= o['end'][:10] for o in r['options'])],
+            "double_bookings": [r for r in double_bookings if any(_double_booking.local_day(o['start']) <= date_str <= _double_booking.local_day(o['end']) for o in r['options'])],
             "unassigned": base['unassigned'],
             "lateness_warnings": base['lateness_warnings'],
             "ghost_assignments": base['ghost_assignments'],

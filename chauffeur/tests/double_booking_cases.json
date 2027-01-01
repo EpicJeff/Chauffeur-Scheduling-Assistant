@@ -1,0 +1,326 @@
+[
+  {
+    "name": "assumed drop",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "uncovered alternative",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {},
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "another rider",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p",
+            "q"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "two people",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p",
+            "q"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        },
+        {
+          "state": "open",
+          "person_id": "q",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "half covered split",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other_dropoff",
+          "original_event_id": "other",
+          "event_type": "dropoff"
+        },
+        {
+          "id": "other_pickup",
+          "original_event_id": "other",
+          "event_type": "pickup"
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other_dropoff": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "fully covered split",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other_dropoff",
+          "original_event_id": "other",
+          "event_type": "dropoff"
+        },
+        {
+          "id": "other_pickup",
+          "original_event_id": "other",
+          "event_type": "pickup"
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other_dropoff": "d",
+        "other_pickup": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -34,6 +34,8 @@ Findings are `findings.Finding` tuples now, not bare `(key, line)` pairs — the
 extra fields carry severity, subject and the proposed action. Indexing still
 works, so the collectors read the same as they always did.
 """
+from services import double_booking
+
 import datetime
 from contextvars import ContextVar
 from contextlib import ExitStack
@@ -759,7 +761,8 @@ def _commitment_findings(now: datetime.datetime):
                         subject_type='commitment', subject_id=f"{pc['id']}:{ev_id}",
                         due_at=start.timestamp()))
                 elif pc.get('needs_coverage') and str(ev_id) in unassigned \
-                        and str(ev_id) not in covered_out:
+                        and str(ev_id) not in covered_out \
+                        and not double_booking.explains_unassigned(str(ev_id), cache):
                     out.append(Finding(
                         key=f"pc_cover:{pc['id']}:{ev_id}",
                         line=(f"🛡️ {member.get('name')}'s {pc.get('title')} is "

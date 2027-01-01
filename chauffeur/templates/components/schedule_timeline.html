@@ -1530,6 +1530,18 @@
                     mainWrapper.appendChild(wrapper);
                 }
 
+                // A wall has no Unassigned tray, so the day's open questions
+                // stand there instead. Under the drives, not above them: a
+                // board scrolls to now and would hide anything at the top.
+                if ((readOnly || kiosk) && window.DoubleBooking) {
+                    const questions = document.createElement('div');
+                    questions.className = 'mt-2';
+                    questions.innerHTML = (data.double_bookings || [])
+                        .filter(r => r.state === 'open' && r.date === date)
+                        .map(r => DoubleBooking.panelHtml(r, {canAnswer: false})).join('');
+                    if (questions.innerHTML) mainWrapper.appendChild(questions);
+                }
+
                 dayContainer.appendChild(mainWrapper);
 
                 if (!options.isModal && ((data.solving_dates && data.solving_dates.includes(date)) || (typeof localSolvingDates !== 'undefined' && localSolvingDates.has(date)))) {

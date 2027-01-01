@@ -37,6 +37,30 @@ from services.optional_events import candidate_google_ids
 from solver import matcher
 
 
+def local_time(value):
+    """Use the same household clock as schedule day bucketing (astimezone)."""
+    dt = value if isinstance(value, datetime.datetime) else datetime.datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    return dt.astimezone()
+
+
+def local_day(value):
+    return local_time(value).date().isoformat()
+
+
+def same_occurrence(a, b, fields=('start', 'end', 'location')):
+    for field in fields:
+        left, right = a.get(field), b.get(field)
+        if field in ('start', 'end'):
+            try:
+                if local_time(left) != local_time(right):
+                    return False
+            except (ValueError, TypeError):
+                return False
+        elif str(left or '') != str(right or ''):
+            return False
+    return True
+
+
 def own_ids(event):
     get = event.get if isinstance(event, dict) else lambda k, d=None: getattr(event, k, d)
     series = str(get('recurring_event_id') or '')
@@ -75,17 +99,17 @@ def find(events, passengers) -> list:
             options = [dict(event_id=e.id, title=e.title, start=e.start.isoformat(),
                             end=e.end.isoformat(), location=e.location,
                             conflicts_with=sorted(edges[e.id])) for e in attending if e.id in component]
-            identity = sorted((str(by_id[eid].start.date()), sorted(own_ids(by_id[eid]))) for eid in component)
+            identity = sorted((local_day(by_id[eid].start), sorted(own_ids(by_id[eid]))) for eid in component)
             key = hashlib.sha256(repr((pid, identity)).encode()).hexdigest()[:24]
             records.append(dict(key=key, person_id=pid, person_name=person.name,
-                                date=event.start.date().isoformat(), state='open', options=options,
+                                date=local_day(event.start), state='open', options=options,
                                 picked=None, not_going=[], assumed=[]))
     return records
 
 
 def _matches(e, row, side):
     return (row.get(side + '_google_id') in own_ids(e)
-            and row.get(side + '_date') == e.start.date().isoformat())
+            and row.get(side + '_date') == local_day(e['start'] if isinstance(e, dict) else e.start))
 
 
 def settle(events, passengers, choices) -> list:
@@ -164,7 +188,8 @@ def remaining_questions(record, events, passengers):
 
 def _answer(key, event_id=None, decided_by=None):
     with storage.db_lock:
-        cache = storage.get_cached_schedule() or {}
+        existing_cache = storage.get_cached_schedule()
+        cache = existing_cache or {}
         record, events = storage.get_double_booking_context(key)
         if not record:
             return {'status': 'error', 'message': STALE_MESSAGE, 'code': 404}
@@ -175,17 +200,17 @@ def _answer(key, event_id=None, decided_by=None):
         for o in record['options']:
             e = events.get(o['event_id'])
             if (not e or not own_ids(e) or e.get('canceled') or e.get('ignored')
-                    or any(str(e.get(k) or '') != str(o.get(k) or '') for k in ('start', 'end', 'location'))):
+                    or not same_occurrence(e, o)):
                 return {'status': 'error', 'message': STALE_MESSAGE, 'code': 400}
-            occurrences.extend((gid, str(e['start'])[:10]) for gid in own_ids(e))
+            occurrences.extend((gid, local_day(e['start'])) for gid in own_ids(e))
         rows = []
         if option:
             picked = events[event_id]
             for eid in option['conflicts_with']:
                 dropped = events[eid]
                 rows.append(dict(person_id=record['person_id'],
-                                 picked_google_id=own_ids(picked)[0], picked_date=str(picked['start'])[:10],
-                                 dropped_google_id=own_ids(dropped)[0], dropped_date=str(dropped['start'])[:10],
+                                 picked_google_id=own_ids(picked)[0], picked_date=local_day(picked['start']),
+                                 dropped_google_id=own_ids(dropped)[0], dropped_date=local_day(dropped['start']),
                                  decided_by=decided_by, ts=time.time()))
         storage.replace_double_booking_choices(record['person_id'], occurrences, rows)
         record.update(state='settled' if option else 'open', picked=event_id,
@@ -198,7 +223,8 @@ def _answer(key, event_id=None, decided_by=None):
                                        {o['event_id'] for o in r['options']} < old_options)]
         cache['double_bookings'] = [record if r['key'] == key else r for r in cache.get('double_bookings', [])]
         cache['double_bookings'].extend(remaining)
-        storage.set_cached_schedule(cache)
+        if existing_cache:
+            storage.set_cached_schedule(cache)
         storage.update_double_booking_cached_record(record, remaining)
         if option:
             resolve_finding(key, 'tap', decided_by)
@@ -218,7 +244,7 @@ def question_line(record):
     options = record['options']
     day = datetime.date.fromisoformat(record['date']).strftime('%A')
     def label(o):
-        dt = datetime.datetime.fromisoformat(o['start'])
+        dt = local_time(o['start'])
         return o['title'] + ' ' + dt.strftime('%I:%M %p').lstrip('0')
     line = f"{record['person_name']} is double-booked {day}: " + ' or '.join(map(label, options)) + '?'
     if record.get('assumed'):
@@ -265,9 +291,8 @@ def visible_records(records, events):
     """Never disclose an event through the question after it was redacted."""
     visible = {str(e.get('id')): e for e in events}
     return [r for r in records if all(
-        str(o['event_id']) in visible and all(
-            str(visible[str(o['event_id'])].get(k) or '') == str(o.get(k) or '')
-            for k in ('title', 'location', 'start', 'end'))
+        str(o['event_id']) in visible and same_occurrence(
+            visible[str(o['event_id'])], o, ('title', 'location', 'start', 'end'))
         for o in r['options'])]
 
 
@@ -277,3 +302,21 @@ def resolve_finding(key, how, member_id=None):
         if (row.get('kind') == 'double_booked' and row.get('subject_id') == key
                 and row.get('state') in ('open', 'in_hand')):
             findings.resolve(row['id'], how, member_id=member_id)
+
+
+def reconcile_choices(payload):
+    """Close questions answered during a refresh, without changing its solve."""
+    choices = storage.get_double_booking_choices()
+    events = {e['id']: e for e in payload.get('events', [])}
+    for record in payload.get('double_bookings', [])[:]:
+        if record['state'] != 'open' or not all(o['event_id'] in events for o in record['options']):
+            continue
+        for option in record['options']:
+            dropped = [eid for eid in option['conflicts_with'] if any(
+                row.get('person_id') == record['person_id']
+                and _matches(events[option['event_id']], row, 'picked')
+                and _matches(events[eid], row, 'dropped') for row in choices)]
+            if dropped:
+                record.update(state='settled', picked=option['event_id'], not_going=dropped, assumed=[])
+                payload['double_bookings'].extend(remaining_questions(record, events, payload.get('passengers', [])))
+                break

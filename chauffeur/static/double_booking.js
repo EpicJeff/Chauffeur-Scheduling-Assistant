@@ -28,15 +28,25 @@ window.DoubleBooking = (() => {
       body = `<p>Which one is ${name} going to on ${esc(day)}?</p><div class="flex flex-wrap gap-2">`
         + options.map(o => {
           const time = new Date(o.start).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
-          const label = `Going to ${esc(o.title)} · ${esc(time)}`;
-          return canAnswer ? button('choose', label, o.event_id) : `<p>${label}</p>`;
-        }).join('') + '</div>';
+          const label = `${esc(o.title)} · ${esc(time)}`;
+          return canAnswer ? button('choose', 'Going to ' + label, o.event_id) : `<span>${label}</span>`;
+        }).join(canAnswer ? '' : '<span>or</span>') + '</div>';
       if ((r.assumed || []).length) {
         const attending = options.filter(o => !r.assumed.includes(o.event_id));
         body += `<p>For now ${name} is down for ${attending.map(o => esc(o.title)).join(', ')}.</p>`;
       }
     }
-    return `<section data-db-key="${esc(r.key)}" data-can-answer="${!!canAnswer}" class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 mb-4 space-y-3" aria-live="polite"><h4 class="font-bold text-amber-400">Double-booked</h4>${body}${canAnswer && r.state !== 'settled' ? `<p class="text-xs text-gray-400">Only ${name}, only this day. Drivers are planned again. Nobody is messaged.</p>` : ''}</section>`;
+    return `<section data-db-key="${esc(r.key)}" data-can-answer="${!!canAnswer}" class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 mb-4 space-y-3" aria-live="polite"><h4 class="font-bold text-amber-400">Double-booked</h4>${body}${canAnswer && r.state !== 'settled' ? `<p class="text-xs text-gray-400">Only ${name}, only this day. Drivers are planned again. If a drive today or tomorrow changes, the usual notice goes out.</p>` : ''}</section>`;
+  }
+  async function undoRecord(record, {base = '', headers = {}, onChange} = {}) {
+    const res = await fetch(`${base}api/double-bookings/${encodeURIComponent(record.key)}/undo`, {
+      method:'POST', headers:{'Content-Type':'application/json', ...(typeof headers === 'function' ? headers() : headers)}, body:'{}'
+    });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.detail || 'Could not save the answer.');
+    if (out.message && window.showGlobalAlert) showGlobalAlert(out.message);
+    if (onChange) await onChange(out.record);
+    return out.record;
   }
   function bind(el, {data, base = '', headers = {}, onChange} = {}) {
     if (!el) return;
@@ -109,5 +119,5 @@ window.DoubleBooking = (() => {
     const id = window.chfPersonId && window.chfPersonId();
     return ((data || {}).members || []).find(m => m.id === id)?.role;
   }
-  return {escape:esc, recordsFor, panelHtml, bind, notGoing, canAnswer, pageRole, explainsUnassigned};
+  return {escape:esc, recordsFor, panelHtml, bind, notGoing, canAnswer, pageRole, explainsUnassigned, undoRecord};
 })();
