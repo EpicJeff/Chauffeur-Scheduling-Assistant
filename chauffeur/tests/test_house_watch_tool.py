@@ -78,6 +78,7 @@ class Tool(unittest.TestCase):
     def test_description_and_mission_exclusion(self):
         tool=next(t for t in tools.get_available_tools() if t['name']=='house_watch')
         self.assertLess(len(tool['description']),900)
+        self.assertIn('take over means set_mode always',tool['description'])
         with patch.object(storage,'get_mission',return_value={'id':'quill'}):
             result=tools.execute_tool('house_watch',{'action':'list'},actor={'id':'quill','role':'parent'},mission_id='quill')
         self.assertEqual(result['status'],'refused',result)

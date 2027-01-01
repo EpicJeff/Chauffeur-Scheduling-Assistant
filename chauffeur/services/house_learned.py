@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from copy import deepcopy
-from services import storage, ha_api, house, house_checks as checks, house_places, house_watch as watch, house_finder as finder, control_rules
+from services import house_habits, storage, ha_api, house, house_checks as checks, house_places, house_watch as watch, house_finder as finder, control_rules
 
 log = logging.getLogger(__name__)
 _jobs = threading.Lock()
@@ -170,7 +170,7 @@ def _proof(c, who):
 
 def _speaking(c):
     s=watch._settings()
-    return c.get('mode')=='always' or (s['enabled'] and s['started'] and c.get('mode')!='off' and checks.may_ask(c['importance'],s['sensitivity'],False) and (c.get('source')=='hazard' or c.get('switched_on') or c.get('replay',{}).get('status')=='ready'))
+    return c.get('mode')=='always' or (s['enabled'] and s['started'] and c.get('mode')!='off' and checks.may_ask(c['importance'],s['sensitivity'],False) and (c.get('source')=='hazard' or c.get('switched_on') or c.get('replay',{}).get('status')=='ready' or c.get('source')=='habit' and c.get('replay',{}).get('status')=='frequent'))
 
 
 def _edit_evidence(c, fields, mode):
@@ -185,14 +185,16 @@ def _edit_evidence(c, fields, mode):
 
 def edit_check(who,cid,values):
     person(who)
-    if not isinstance(values,dict) or not values or set(values)-{'mode','importance','for_minutes','between'}: raise Refusal('Unknown check field.')
+    if not isinstance(values,dict) or not values or set(values)-{'mode','importance','for_minutes','between','shown'}: raise Refusal('Unknown check field.')
     old=_check(cid); new=deepcopy(old)
+    shown=values.get('shown')
+    values={k:v for k,v in values.items() if k!='shown'}
     if 'mode' in values and (not isinstance(values['mode'],str) or values['mode'] not in checks.MODES): raise Refusal('Unknown mode.')
     if 'importance' in values and (not isinstance(values['importance'],str) or values['importance'] not in checks.IMPORTANCE): raise Refusal('Unknown importance.')
     if values.get('mode') in ('off','always') or 'importance' in values and checks.IMPORTANCE.index(values['importance'])>checks.IMPORTANCE.index(old['importance']):
         _proof(old,who)
     if set(values)=={'mode'}:
-        result=_result(watch.set_mode(cid,values['mode'],who))
+        result=_result(watch.set_mode(cid,values['mode'],who,shown=shown))
         storage.update_house_check(cid,{'new':False})
         return {'check':storage.get_house_check(cid),'waiting':result.get('waiting',False),'message':_mode_message(values['mode'],result.get('waiting'))}
     evidence=bool(set(values)&{'between','for_minutes'})
@@ -202,6 +204,11 @@ def edit_check(who,cid,values):
         if values['between'] is not None:
             if not isinstance(values['between'],dict) or set(values['between'])!={'start','end'}: raise Refusal('A time window needs start and end.')
             new['conditions'].append({'type':'between',**values['between']})
+    if 'between' in values and new.get('source') == 'habit' and new.get('habit', {}).get('days'):
+        days = (house_habits.saved_weekdays(new['habit']['days'], values['between']['start'])
+                if values['between'] else list(new['habit']['days']))
+        new['conditions'] = [c for c in new['conditions'] if c['type'] != 'weekday']
+        if len(days) < 7: new['conditions'].append(dict(type='weekday', days=days))
     if 'importance' in values: new['importance']=values['importance']
     if evidence:
         rows=house._catalogue()
@@ -327,6 +334,13 @@ def test_question(who,cid,send):
     return {'message':'Test question sent.'}
 
 
+def weekday_words(days):
+    if days==list(checks.WEEKDAYS[:5]): return 'Monday to Friday'
+    if days==list(checks.WEEKDAYS[5:]): return 'Saturday and Sunday'
+    names=dict(zip(checks.WEEKDAYS,('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')))
+    return ', '.join(names[d] for d in days)
+
+
 def _state_words(name, condition, attrs):
     kind=condition['type']
     if kind in ('above','below'):
@@ -379,9 +393,10 @@ def overview(who):
         elif c.get('mode')=='off': silent='This check is off'
         elif c.get('mode')!='always':
             if not checks.may_ask(c['importance'],settings['sensitivity'],False): silent='Above your sensitivity setting'
-            elif replay.get('status')!='ready' and c.get('source')!='hazard' and not c.get('switched_on'):
+            elif replay.get('status')!='ready' and c.get('source')!='hazard' and not (c.get('source')=='habit' and replay.get('status')=='frequent') and not c.get('switched_on'):
                 asked,total=checks.display_days(replay.get('days'),replay.get('asks_days',len({dt.datetime.fromisoformat(a['at']).astimezone().date() for a in replay.get('asks',[])})))
                 silent=('Would have asked on '+str(asked)+' of '+str(total)+' days') if replay.get('status')=='frequent' else 'Waiting for replay'
+        if silent is None and c.get('source')=='habit' and not house_habits.touched(c, history.get(c['id'], [])): silent=watch._reason(c,dt.datetime.now())
         blind=[p['name'] for p in places if any(x.get('place_id')==p['id'] for x in c['conditions']) and not set(p.get('proven',[])) & {s['entity_id'] for s in p['sources']}]
         if blind and silent is None: silent='Argyle cannot tell yet whether '+', '.join(blind)+' is empty'
         mute=[names.get(s['entity_id'],'A detector')+' in '+p['name'] for p in places if any(x.get('place_id')==p['id'] for x in c['conditions']) for s in p['sources'] if str(states.get(s['entity_id']) or '').casefold() in checks.NO_READING]
@@ -389,10 +404,19 @@ def overview(who):
         watches=[]
         for x in c['conditions']:
             kind=x['type']; name=names.get(x.get('entity_id'),'Device')
-            watches.append(_state_words(name,x,attributes.get(x.get('entity_id'),{})) if kind in ('state','above','below') else 'Nobody is detected in '+place_names.get(x['place_id'],'this place') if kind=='place_empty' else 'Between '+x['start']+' and '+x['end'] if kind=='between' else {'nobody_home':'Every phone I can see is out','somebody_home':'Someone is home','dark':'After dark'}[kind])
+            if kind in checks._DRIVE_TYPES:
+                watches.append(checks.drive_words(x))
+                continue
+            if kind=='weekday' and c.get('source')=='habit':
+                window = next((v for v in c['conditions'] if v['type']=='between'), None)
+                night = bool(window and house_habits.at_night(window['start']))
+                watches.append(weekday_words((c.get('habit',{}).get('days') if night else x['days']) or x['days'])+(' nights' if night else ''))
+                continue
+            watches.append(_state_words(name,x,attributes.get(x.get('entity_id'),{})) if kind in ('state','above','below') else 'Nobody is detected in '+place_names.get(x['place_id'],'this place') if kind=='place_empty' else 'Between '+x['start']+' and '+x['end'] if kind=='between' else weekday_words(x['days']) if kind=='weekday' else {'nobody_home':'Every phone I can see is out','somebody_home':'Someone is home','dark':'After dark'}.get(kind,'A condition this page does not know'))
         action=c.get('action')
-        entry={k:c.get(k) for k in ('id','title','question','why','importance','importance_by_person','mode','source','new','for_minutes','always_reason')}
-        entry.update(between=next(({k:x[k] for k in ('start','end')} for x in c['conditions'] if x['type']=='between'),None),watches=watches,action=checks.button(c,names.get(action['entity_id'],'Device')) if action and checks.action_allowed(c,attributes) else None,can_always=checks.can_always(c,attributes), replay=dict(status=replay.get('status','untested'),days=days,asks_count=replay.get('asks_count',len(replay.get('asks',[]))),recent=replay.get('asks',[])[-5:],reason=replay.get('reason')),speaks=silent is None,silent_reason=silent,waiting=c.get('mode')=='always' and watch._blocked(c),always_by=members.get(c.get('always_by')),narrowed='Argyle narrowed this check.' if c.get('narrowed_from') else None,last=[{**{k:a.get(k) for k in ('opened_ts','state','answer','result','auto')},'answered_by':members.get(a.get('answered_by'))} for a in sorted(history.get(c['id'],[]),key=lambda a:a['opened_ts'],reverse=True)[:5]])
+        entry={k:c.get(k) for k in ('id','title','question','why','importance','importance_by_person','mode','source','new','for_minutes','always_reason','habit','changed_ts')}
+        entry['habit_offer']=c.get('source')=='habit' and c.get('mode') in ('ask','off') and not c.get('changed_by') and not c.get('edited_by_person') and not c.get('always_by') and not any(a.get('answer') for a in history.get(c['id'],[]))
+        entry.update(between=next(({k:x[k] for k in ('start','end')} for x in c['conditions'] if x['type']=='between'),None),watches=watches,action=checks.button(c,names.get(action['entity_id'],'Device')) if action and checks.action_allowed(c,attributes) else None,can_always=checks.can_always(c,attributes), replay=dict(status=replay.get('status','untested'),days=days,asks_count=replay.get('asks_count',len(replay.get('asks',[]))),true_days=replay.get('true_days',0),tested_days=replay.get('tested_days',days),recent=[] if replay.get('drives_assumed') else replay.get('asks',[])[-5:],reason=replay.get('reason'),drives_assumed=bool(replay.get('drives_assumed'))),speaks=silent is None,silent_reason=silent,waiting=c.get('mode')=='always' and watch._blocked(c),always_by=members.get(c.get('always_by')),narrowed='Argyle narrowed this check.' if c.get('narrowed_from') else None,last=[{**{k:a.get(k) for k in ('opened_ts','state','answer','result','auto')},'answered_by':members.get(a.get('answered_by'))} for a in sorted(history.get(c['id'],[]),key=lambda a:a['opened_ts'],reverse=True)[:5]])
         out['checks'].append(entry)
     return out
 
@@ -407,7 +431,7 @@ def tool(who,args):
             if a['state']=='open':
                 c=storage.get_house_check(a['check_id']) or {}
                 open_asks.append(dict(id=a['id'],title=c.get('title','House question'),text=a.get('text')))
-        return {'message':'Your checks are on the Learned page.', 'checks':[{k:c[k] for k in ('id','title','mode','importance','speaks','silent_reason')} for c in data['checks']], 'asks':open_asks}
+        return {'message':'Your checks are on the Learned page.', 'checks':[{k:c[k] for k in ('id','title','mode','importance','speaks','silent_reason','source','habit','habit_offer','watches')} for c in data['checks']], 'asks':open_asks}
     if action=='watch_for': return launch(who,args.get('text',''))
     ask=action=='answer'; query=args.get('ask' if ask else 'check','')
     rows=[a for a in storage.get_house_asks() if who.member_id in a.get('recipients',[]) and a['state']=='open'] if ask else [c for c in storage.get_house_checks() if not c.get('retired')]

@@ -42,7 +42,7 @@ function pwaMountHouseAsk(host, params) {
         for (const e of entries.values()) if (e.until && Date.now() >= e.until) expire(e);
         const waiting = [...entries.values()].some(e => e.local && e.acting && !e.row?.result);
         const open = rows.some(a => a.state === 'open');
-        if (waiting || open) timer = setTimeout(read, waiting ? ([...entries.values()].some(e => e.until) ? 3000 : 30000) : 10000);
+        timer = setTimeout(read, waiting && [...entries.values()].some(e => e.until) ? 3000 : open || waiting ? 10000 : 30000);
     }
     function expire(e) { e.until = null; e.message = 'Still checking. ' + (e.row.always_tell ? 'You will get a notification with the result.' : 'The result will show here.'); say(e); }
     function say(e) {
@@ -128,7 +128,7 @@ function pwaMountHouseAsk(host, params) {
         } catch (_) {
             if (alive() && began === accepted) {
                 if (!wrap.querySelector('.ah-house-retry')) {
-                    const retry = text('button', 'Could not reach the house. Try again.', 'ah-house-retry');
+                    const retry = text('button', entries.size ? 'Try again' : 'Could not reach the house. Try again.', 'ah-house-retry');
                     retry.type = 'button'; retry.onclick = () => void read(); wrap.append(retry);
                 }
                 for (const e of entries.values()) { e.offline = true; say(e); }

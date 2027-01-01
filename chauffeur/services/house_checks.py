@@ -45,13 +45,25 @@ _UNLOCKED = frozenset({'unlocked', 'unlocking', 'open', 'opening', 'jammed'})
 NO_READING = frozenset({'', 'unknown', 'unavailable', 'none'})
 
 _ENTITY_TYPES = ('state', 'above', 'below')
-_TIME_TYPES = ('between', 'dark')
+_TIME_TYPES = ('between', 'dark', 'weekday')
+_DRIVE_TYPES = ('first_drive_before', 'drive_within')
+WEEKDAYS = ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun')
+NIGHT_ENDS = 4  # Before this hour "tomorrow morning" still means today.
+MAX_DRIVE_MINUTES = 12 * 60
 _FIELDS = {
     'state': {'entity_id', 'states'}, 'above': {'entity_id', 'value'}, 'below': {'entity_id', 'value'},
     'nobody_home': set(), 'somebody_home': set(), 'place_empty': {'place_id'},
-    'between': {'start', 'end'}, 'dark': set(),
+    'between': {'start', 'end'}, 'dark': set(), 'weekday': {'days'},
+    'first_drive_before': {'time'}, 'drive_within': {'minutes'},
 }
 _CLOCK = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
+
+
+def drive_words(condition):
+    if condition['type'] == 'first_drive_before':
+        return 'Someone leaves before ' + condition['time'] + ' the next morning'
+    if condition['type'] == 'drive_within':
+        return 'Someone leaves within ' + str(condition['minutes']) + (' minute' if condition['minutes'] == 1 else ' minutes')
 
 
 def display_days(days, asked=None):
@@ -63,7 +75,7 @@ def display_days(days, asked=None):
 # The name decides, so the rule errs towards refusing: any word that contains
 # one of them counts, however it is joined, unless it is a known ordinary word.
 _ENTRY = ('garage', 'gate', 'door', 'security', 'barrier', 'entry', 'entrance', 'shutter')
-_RELAY = ('opener', 'lock', 'strike', 'latch', 'deadbolt', 'siren', 'alarm', 'disarm', 'armed', 'intercom', 'buzzer')
+_RELAY = ('opener', 'lock', 'strike', 'latch', 'deadbolt', 'siren', 'alarm', 'disarm', 'armed', 'intercom', 'buzzer', 'buzz')
 # "arm" hides in ordinary words, so those are named; "windowarm" and "housearming" are not among them.
 _ARM_ORDINARY = re.compile(r'(?:platewarmer|mugwarmer|bottlewarmer|footwarmer|warmlight|warmwhite|farmlight|farmer|harmonyhub|armchairlamp|charming|warm|warmer|warming|lukewarm|prewarm|bedwarming|towelwarmer|farm|farms|farmhouse|windfarm|antfarm|pharmacy|pharmaceutical|harmony|harmonic|harmonica|army|armchair|armoire|armrest|charm|swarm|garment|garmin|harman|solarmonitor|parmesan|carmen|karma|marmot|armadillo|starmix|barmirror)s?|(?:swing|monitor)arms?(?:lamps?|lights?)?')
 _NEVER = frozenset({'bolt','vault','burglary','burglar','intruder','intrusion','perimeter','panic','awaymode'})
@@ -125,6 +137,11 @@ def _possible(conditions, minutes):
                   (f'{m//60:02}:{m%60:02}' >= c['start'] or f'{m//60:02}:{m%60:02}' < c['end']) for c in windows) for m in range(1440)]
     if not any(opened):
         raise ValueError('These time windows never overlap.')
+    if any(c['type'] == 'weekday' for c in conditions):
+        for m, active in enumerate(opened):
+            clock = f'{m//60:02}:{m%60:02}'
+            if active and len({c['start'] > c['end'] and clock < c['end'] for c in windows}) > 1:
+                raise ValueError('These windows disagree about which day opened them.')
     longest = run = 0
     for value in opened * 2:
         run = run + 1 if value else 0
@@ -166,6 +183,15 @@ def _condition(raw, catalogue, places):
     if kind == 'between' and (not all(isinstance(raw[k], str) and _CLOCK.fullmatch(raw[k])
                                       for k in ('start', 'end')) or raw['start'] == raw['end']):
         raise ValueError('A time window needs two different HH:MM times.')
+    if kind == 'weekday':
+        days = raw['days']
+        if not isinstance(days, list) or not days or any(d not in WEEKDAYS for d in days) or len(set(days)) == 7:
+            raise ValueError('Name one to six days of the week.')
+        return {**raw, 'days': [d for d in WEEKDAYS if d in days]}
+    if kind == 'first_drive_before' and (not isinstance(raw['time'], str) or not _CLOCK.fullmatch(raw['time'])):
+        raise ValueError('An early drive needs an HH:MM time.')
+    if kind == 'drive_within' and (type(raw['minutes']) is not int or not 1 <= raw['minutes'] <= MAX_DRIVE_MINUTES):
+        raise ValueError('The time before a drive is out of range.')
     return dict(raw)
 
 
@@ -208,6 +234,9 @@ def validate(raw, catalogue, places=(), climate_ranges=None) -> dict:
         raise ValueError('A check must watch at least one device.')
     if {'nobody_home', 'somebody_home'} <= {c['type'] for c in conditions}:
         raise ValueError('Nobody home and somebody home cannot both hold.')
+    days = [set(c['days']) for c in conditions if c['type'] == 'weekday']
+    if days and not set.intersection(*days):
+        raise ValueError('These days never fall together.')
     minutes = raw.get('for_minutes', 0)
     if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= MAX_FOR_MINUTES:
         raise ValueError('The duration is out of range.')
@@ -284,13 +313,16 @@ class World:
 
     `states` maps entity_id to its state string, `people` maps each tracked
     member to home/away/unknown, `places` maps place_id to occupied/empty/unknown,
-    and `dark` is None when the sun is not known."""
+    and `dark` is None when the sun is not known. `drives` holds the local times
+    the household leaves on a drive, from `now` through the end of tomorrow; an
+    empty list means none, and None means the schedule is not known."""
     now: datetime.datetime
     states: dict = field(default_factory=dict)
     people: dict = field(default_factory=dict)
     places: dict = field(default_factory=dict)
     dark: bool | None = None
     since: dict = field(default_factory=dict)
+    drives: list | None = None
 
 
 MOVING = frozenset({'opening', 'closing', 'unlocking', 'locking'})
@@ -342,10 +374,41 @@ def _holds(c, world):
         return {'empty': True, 'occupied': False}.get(world.places.get(c['place_id']))
     if kind == 'dark':
         return world.dark
-    clock = world.now.strftime('%H:%M')
-    if c['start'] < c['end']:
-        return c['start'] <= clock < c['end']
-    return clock >= c['start'] or clock < c['end']
+    if kind == 'weekday':
+        return WEEKDAYS[world.now.weekday()] in c['days']
+    if kind in _DRIVE_TYPES:
+        if world.drives is None:
+            return None
+        ahead = [d for d in world.drives if d.timestamp() >= world.now.timestamp()]
+        if kind == 'drive_within':
+            return any(d.timestamp() <= world.now.timestamp() + c['minutes'] * 60 for d in ahead)
+        morning = world.now.date() + datetime.timedelta(days=0 if world.now.hour < NIGHT_ENDS else 1)
+        return any(d.date() == morning and d.strftime('%H:%M') < c['time'] for d in ahead)
+    start, end = window_bounds(c, world.now)
+    return start.timestamp() <= world.now.timestamp() < end.timestamp()
+
+
+def window_bounds(c, now):
+    """A local window opens once, at the first occurrence of a repeated hour."""
+    hour, minute = map(int, c['start'].split(':'))
+    start = now.replace(hour=hour, minute=minute, second=0, microsecond=0, fold=0)
+    end_hour, end_minute = map(int, c['end'].split(':'))
+    today_end = _window_instant(now.replace(hour=end_hour, minute=end_minute, second=0, microsecond=0, fold=0))
+    if c['start'] > c['end'] and now.timestamp() < today_end.timestamp():
+        start -= datetime.timedelta(days=1)
+    hour, minute = map(int, c['end'].split(':'))
+    end = start.replace(hour=hour, minute=minute)
+    if c['start'] > c['end']: end += datetime.timedelta(days=1)
+    return _window_instant(start), _window_instant(end)
+
+
+def _window_instant(wall):
+    # A skipped spring clock edge takes effect at the jump, not an hour later.
+    # Round trips also work for naive host-local datetimes. Fold zero above
+    # selects the first occurrence when the edge is repeated in autumn.
+    while datetime.datetime.fromtimestamp(wall.timestamp(), wall.tzinfo).replace(tzinfo=None) != wall.replace(tzinfo=None):
+        wall += datetime.timedelta(minutes=1)
+    return wall
 
 
 def unknown_beyond_movement(check, world):
@@ -356,10 +419,19 @@ def unknown_beyond_movement(check, world):
         for c in check['conditions'])
 
 
-def evaluate(check, world):
+def evaluate(check, world, *, failed_attempt=False):
     """True when every condition holds now, False when one does not, None when
     one cannot be known. Only True may ever ask or act. Duration is the caller's."""
-    results = [_holds(c, world) for c in check['conditions']]
+    windows = [c for c in check['conditions'] if c['type'] == 'between']
+    opened = [window_bounds(c, world.now)[0] for c in windows]
+    day = opened[0] if opened else world.now
+    results = [WEEKDAYS[day.weekday()] in c['days'] if c['type'] == 'weekday' else _holds(c, world)
+               for c in check['conditions']]
+    if check.get('source') == 'habit' and opened and check.get('action') and not failed_attempt:
+        since = world.since.get(check['action']['entity_id'])
+        # An HA restart inside the window loses this evidence: skip that night.
+        # A person changing the device inside the window always wins, in Ask too.
+        results.append(bool(since and since.timestamp() < max(t.timestamp() for t in opened)))
     if False in results:
         return False
     return None if None in results else True

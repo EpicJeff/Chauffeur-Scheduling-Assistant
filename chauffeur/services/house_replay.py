@@ -42,9 +42,12 @@ def replay(check, history, people, places, start, end, dark=None):
     false condition would let the evaluator decide without some other input.
     Missing history is never backfilled with the first later reading.
     """
+    drives_assumed = any(c['type'] in checks._DRIVE_TYPES for c in check['conditions'])
+    if drives_assumed:
+        check = {**check, 'conditions': [c for c in check['conditions'] if c['type'] not in checks._DRIVE_TYPES]}
     lo, hi = start.timestamp(), end.timestamp()
     if hi <= lo:
-        return dict(status='untested', days=0.0, asks=[], reason='The history interval is empty.')
+        return dict(status='untested', days=0.0, asks=[], reason='The history interval is empty.', **({'drives_assumed': True} if drives_assumed else {}))
     conditions = check['conditions']
     entity_ids = {c['entity_id'] for c in conditions if 'entity_id' in c}
     place_ids = {c['place_id'] for c in conditions if c['type'] == 'place_empty'}
@@ -73,8 +76,12 @@ def replay(check, history, people, places, start, end, dark=None):
                     previous = state
     times = {lo, hi, *events}
     windows = [c for c in conditions if c['type'] == 'between']
+    weekdays = any(c['type'] == 'weekday' for c in conditions)
     date = start.date()
-    while windows and date <= end.date():
+    while (windows or weekdays or drives_assumed) and date <= end.date():
+        if weekdays or drives_assumed:
+            midnight = dt.datetime.combine(date, dt.time()).timestamp()
+            if lo <= midnight <= hi: times.add(midnight)
         for c in windows:
             for key in ('start', 'end'):
                 hour, minute = map(int, c[key].split(':'))
@@ -131,18 +138,28 @@ def replay(check, history, people, places, start, end, dark=None):
     active, began, seconds = None, None, 0.0
     previous_time, previous_known = lo, False
     tested_dates = set()
+    true_dates = set()
     duration = check.get('for_minutes', 0) * 60
     darkness = None
+    def counted_date(now):
+        return checks.window_bounds(windows[0], now)[0].date() if windows else now.date()
+
     while queue:
         stamp = heapq.heappop(queue)
         now = dt.datetime.fromtimestamp(stamp)
         if previous_known and stamp > previous_time:
             seconds += stamp - previous_time
-            first = dt.datetime.fromtimestamp(previous_time).date()
-            last = dt.datetime.fromtimestamp(stamp - 0.000001).date()
-            while first <= last:
-                tested_dates.add(first)
-                first += dt.timedelta(days=1)
+            if drives_assumed:
+                at = dt.datetime.fromtimestamp(previous_time)
+                if not windows or checks._holds(windows[0], checks.World(at)):
+                    day = counted_date(at)
+                    if day >= start.date(): tested_dates.add(day)
+            else:
+                first = dt.datetime.fromtimestamp(previous_time).date()
+                last = dt.datetime.fromtimestamp(stamp - 0.000001).date()
+                while first <= last:
+                    tested_dates.add(first)
+                    first += dt.timedelta(days=1)
         for changed, group, eid, state in sorted(events.get(stamp, [])):
             if group == 'person':
                 person_states[eid] = 'home' if state == 'home' else (
@@ -199,14 +216,18 @@ def replay(check, history, people, places, start, end, dark=None):
                 asks.append(active)
             else:
                 schedule(began + duration, stamp)
+        if drives_assumed and value is True and began is not None and stamp - began >= duration and stamp < hi and not unknown:
+            true_dates.add(counted_date(now))
         previous_known, previous_time = not unknown, stamp
     days = seconds / 86400
     if days < MIN_DAYS:
         reason = ('Not enough known history for ' + ', '.join(sorted(missing or entity_ids or {'this check'})) +
                   f'; {days:.2f} days were tested, at least {MIN_DAYS} are needed.')
         status = 'untested'
+    elif drives_assumed:
+        status, reason = 'ready', 'It asks only before a drive.'
     elif check.get('importance') != 'urgent' and len({dt.datetime.fromisoformat(a['at']).date() for a in asks}) > len(tested_dates) / 2:
         status, reason = 'frequent', 'Would ask on more than half the days tested.'
     else:
         status, reason = 'ready', 'Enough history to test this check.'
-    return dict(status=status, days=days, asks=asks, reason=reason)
+    return dict(status=status, days=days, asks=asks, reason=reason, **({'drives_assumed': True, 'true_days': len(true_dates & tested_dates), 'tested_days': len(tested_dates)} if drives_assumed else {}))

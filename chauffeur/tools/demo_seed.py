@@ -5139,6 +5139,27 @@ def seed_house_watch(fake=None):
     return dict(ask_id=aid,check_id='demo-watch-garage')
 
 
+def seed_house_habits(fake=None):
+    """Invented habit offer; reuse the house shot's isolated database guard."""
+    from services import storage, house_checks
+    import os
+    from pathlib import Path
+    root=Path(os.environ.get('CHAUFFEUR_DATA_DIR','')).resolve()
+    if not root.name.startswith('chauffeur_demo_') or not Path(storage.DB_PATH).resolve().is_relative_to(root):
+        raise RuntimeError('habits seed requires isolated demo storage')
+    eid='light.demo_quill_porch'
+    c=house_checks.validate(dict(title='Turn off the Quill porch light at 23:10',question='Turn it off now?',why='Done by hand on 18 of 21 days.',importance='minor',conditions=[dict(type='state',entity_id=eid,states=['on']),dict(type='between',start='23:10',end='01:10')],for_minutes=0,action=dict(entity_id=eid,service='light.turn_off',data={})),{eid:{}})
+    storage.save_house_check(dict(c,id='demo-habit-quill',source='habit',mode='ask',new=True,retired=False,habit=dict(days_done=18,days_counted=21,around='23:00',span_minutes=20),replay=dict(status='frequent',days=21,asks_count=18,asks=[])))
+    car='binary_sensor.demo_quill_plugged'
+    drive=house_checks.validate(dict(title='Quill car is not plugged in',question='Plug the Quill car in?',why='There is an early drive the next morning.',importance='important',conditions=[dict(type='state',entity_id=car,states=['off']),dict(type='between',start='21:00',end='04:00'),dict(type='first_drive_before',time='07:30')],for_minutes=0,action=None),{car:{}})
+    storage.save_house_check(dict(drive,id='demo-drive-quill',source='model',mode='ask',new=True,retired=False,replay=dict(status='ready',days=10,true_days=10,tested_days=10,asks_count=1,asks=[],drives_assumed=True,reason='It asks only before a drive.')))
+    if fake is not None:
+        fake.states[car]=dict(entity_id=car,state='off',attributes=dict(friendly_name='Quill car plugged in'))
+        fake.devices.append(dict(id='demo-drive-quill-device',name='Quill car plugged in',area_id='demo-watch-porch',entities=[(car,'off',dict(friendly_name='Quill car plugged in'))]))
+        fake.states[eid]=dict(entity_id=eid,state='on',attributes=dict(friendly_name='Quill porch light'))
+        fake.devices.append(dict(id='demo-habit-quill-device',name='Quill porch light',area_id='demo-watch-porch',entities=[(eid,'on',dict(friendly_name='Quill porch light'))]))
+
+
 def seed_argyle_waiting(shot):
     """Invented waiting/finished state, only in the isolated capture database."""
     import os

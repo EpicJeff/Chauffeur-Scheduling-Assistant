@@ -20,7 +20,7 @@ import unicodedata
 clock = time.monotonic
 
 from services import ha_api, house, house_checks as checks, house_places as places_api
-from services import house_replay, house_watch, storage, model_pools
+from services import house_replay, house_watch, house_habits, storage, model_pools
 
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -46,7 +46,12 @@ Each check has title, question, why, importance (important for meaningful waste
 or security; minor for convenience), conditions, for_minutes, action or null.
 Conditions are ANDed: {type:state,entity_id,states:[strings]},
 {type:above|below,entity_id,value:number}, {type:nobody_home|somebody_home|dark},
-{type:place_empty,place_id}, {type:between,start:HH:MM,end:HH:MM}.
+{type:place_empty,place_id}, {type:between,start:HH:MM,end:HH:MM},
+{type:weekday,days:[mon,tue,wed,thu,fri,sat,sun]} (one to six days).
+{type:first_drive_before,time:HH:MM}: someone leaves HOME before that time the next morning; before 04:00, that morning is today.
+{type:drive_within,minutes:integer}: someone leaves HOME within 1 to 720 minutes.
+Use valid 24-hour HH:MM clocks. Example: car not plugged in between 21:00 and 04:00 AND first_drive_before 07:30: ask to plug it in.
+The schedule is private and is not supplied. Never invent names, events or departure times in a question.
 Only code can mark urgent. Actions: {entity_id,service,data:{}}; climate data
 must be {temperature:number} inside the supplied historic set point range.
 Places: {id,name,outdoor:boolean,sources:[{entity_id,kind:presence|motion|camera}],
@@ -280,12 +285,18 @@ def _narrower(old, new):
     a, b = keyed(old['conditions']), keyed(new['conditions'])
     if a is None or b is None:
         return False
-    non_time = lambda rows: {k for k in rows if k[0] not in ('between', 'dark')}
+    non_time = lambda rows: {k for k in rows if k[0] not in ('between', 'dark', 'weekday', *checks._DRIVE_TYPES)}
     if non_time(a) != non_time(b) or not a.keys() <= b.keys():
         return False
     for key, c in a.items():
         n = b[key]
         if c['type'] == 'state' and not set(n['states']) <= set(c['states']):
+            return False
+        if c['type'] == 'weekday' and not set(n['days']) <= set(c['days']):
+            return False
+        if c['type'] == 'first_drive_before' and n['time'] > c['time']:
+            return False
+        if c['type'] == 'drive_within' and n['minutes'] > c['minutes']:
             return False
         if c['type'] == 'above' and n['value'] < c['value']:
             return False
@@ -546,7 +557,7 @@ def _batches(now, request, rows, useful, catalogue, existing, places, members, r
     def check_view(c):
         answers = [a for a in storage.get_house_asks() if a['check_id'] == c['id']]
         labels = codec.labels
-        return dict(check_id=c['id'], conditions=c['conditions'], action=c.get('action'),
+        view = dict(check_id=c['id'], conditions=c['conditions'], action=c.get('action'),
                     for_minutes=c.get('for_minutes', 0), retired=c.get('retired', False),
                     mode=c.get('mode'), replay={k: c.get('replay', {}).get(k) for k in ('status', 'days', 'asks_count')},
                     answer_counts=dict(Counter(a.get('answer') for a in answers if a.get('answer'))),
@@ -554,6 +565,10 @@ def _batches(now, request, rows, useful, catalogue, existing, places, members, r
                                    time=a.get('context', {}).get('time'),
                                    home=[labels[m] for m in a.get('context', {}).get('home', []) if m in labels],
                                    motion_place=next((codec.places[p['id']] for p in places if p['name'] == a.get('context', {}).get('motion_place')), None)) for a in answers[-50:]])
+        if any(x['type'] in checks._DRIVE_TYPES for x in c['conditions']):
+            view.pop('contexts', None)
+            view.pop('answer_counts', None)
+        return view
     common = dict(people=[dict(person=codec.labels[m['id']], **({'history': _summary(reader.series[m['ha_person_entity']], True, now)} if m['ha_person_entity'] in reader.series else {})) for i, m in enumerate(members)],
                   places=[{k: p[k] for k in ('id', 'name', 'outdoor', 'sources', 'signs', 'by_person')} for p in places],
                   detectors=places_api.candidates(rows), checks=[check_view(c) for c in existing],
@@ -697,6 +712,11 @@ def _places_from_answers(responses, places, rows, history, reject, existing=(), 
     return places
 
 
+def _validate_finder_check(*args):
+    """Finder proposals use the same closed contract as person-created checks."""
+    return checks.validate(*args)
+
+
 def _proposals(now, request, who, rows, catalogue, existing, initial_places, places, ranges, responses, reject):
     place_ids = [p['id'] for p in places if p['sources']]
     candidates = []
@@ -712,7 +732,7 @@ def _proposals(now, request, who, rows, catalogue, existing, initial_places, pla
     returned = None
     for raw, source in candidates:
         try:
-            c = checks.validate({**raw, 'source':source}, catalogue, place_ids, ranges)
+            c = _validate_finder_check({**raw, 'source':source}, catalogue, place_ids, ranges)
         except (ValueError, TypeError, KeyError):
             reject('invalid check')
             continue
@@ -746,11 +766,11 @@ def _proposals(now, request, who, rows, catalogue, existing, initial_places, pla
         for n in ([] if request else response['narrow']):
             try:
                 old = next(c for c in existing if c['id'] == n['check_id'])
-                if old.get('edited_by_person') or old.get('retired') or old.get('source') == 'hazard' or checks.is_hazard(old, catalogue):
+                if old.get('edited_by_person') or old.get('retired') or old.get('source') in ('hazard', 'habit') or checks.is_hazard(old, catalogue):
                     raise ValueError()
                 if any(a['check_id'] == old['id'] and a['state'] == 'open' for a in storage.get_house_asks()):
                     raise ValueError()
-                c = checks.validate({**old, **{k: n[k] for k in ('conditions', 'for_minutes')},
+                c = _validate_finder_check({**old, **{k: n[k] for k in ('conditions', 'for_minutes')},
                                      'action': n.get('action', old.get('action'))}, catalogue, place_ids, ranges)
                 if not _narrower(old, c) or (old['conditions'] == c['conditions'] and old.get('for_minutes', 0) == c['for_minutes']):
                     raise ValueError()
@@ -828,7 +848,7 @@ def _test_proposals(now, proposals, reader, members, places, reject):
         result['asks'] = result['asks'][-50:]
         c['replay'] = result
         if not c.get('changed_by') and not c.get('always_by') and c.get('mode') != 'always':
-            if result['status'] == 'frequent':
+            if result['status'] == 'frequent' and c.get('source') != 'habit':
                 c.update(mode='off', off_reason='frequent')
             elif result['status'] == 'ready' and c.get('off_reason') == 'frequent':
                 c.update(mode='ask', off_reason=None)
@@ -918,14 +938,14 @@ def _save(places, initial_places, proposals, visited, cursor, reject, request):
                     reject('open ask')
                     continue
                 fields = {k: c[k] for k in ('title', 'question', 'why', 'conditions', 'for_minutes',
-                          'replay', 'narrowed_from', 'new', 'changed_ts', 'evidence_changed_ts') if k in c}
+                          'replay', 'narrowed_from', 'new', 'changed_ts', 'evidence_changed_ts', 'habit', 'habit_missing') if k in c}
                 if not current.get('importance_by_person'):
                     fields['importance'] = c['importance']
                 if request and c.get('revived'):
                     fields.update(retired=False, mode='ask', source=c['source'], changed_by=c['changed_by'], revived=True, episode=None, question_only=True, switched_on=True)
                 elif not current.get('changed_by') and not current.get('always_by') and current.get('mode') != 'always':
                     replay_status = c.get('replay', {}).get('status')
-                    if replay_status == 'frequent':
+                    if replay_status == 'frequent' and c.get('source') != 'habit':
                         fields.update(mode='off', off_reason='frequent')
                     elif replay_status == 'ready' and current.get('off_reason') == 'frequent':
                         fields.update(mode='ask', off_reason=None)
@@ -1030,6 +1050,82 @@ def _retest(check_ids, halt):
         del _context.halt
         del _context.retesting
         del _context.unread_logged
+
+
+def _habits(now, rows, reader, members, places, reject, nightly_run):
+    """Bounded logbook batches, combined before discovery."""
+    _guard()
+    ids=sorted({r['entity_id'] for r,_ in house_habits.eligible(rows)})
+    if not ids: return False
+    began=clock()
+    reads=0
+    def counted():
+        nonlocal reads
+        reads+=1
+        _state(habits_reads=reads)
+    _state(habits_reads=0)
+    statuses=[]
+    raw=ha_api.read_logbook(ids, now-dt.timedelta(days=house_habits.MAX_DAYS), now, guard=_guard, on_read=counted, on_status=statuses.append)
+    _guard()
+    _state(habits_reads=reads, habits_seconds=round(clock()-began,3), habits_devices=len(ids))
+    if raw is None:
+        _state(habits_info="Habits need Home Assistant's logbook." if 404 in statuses else "Habits could not be checked this time.")
+        return False
+    _state(habits_info=None)
+    existing=storage.get_house_checks(); asks=storage.get_house_asks()
+    own=[]
+    for a in asks:
+        c=next((c for c in existing if c['id']==a.get('check_id')),None)
+        if c and c.get('action') and a.get('call_attempted'):
+            own.append((c['action']['entity_id'],a.get('call_attempted_ts') or a.get('answer_claim_ts') or a.get('answered_ts') or a['opened_ts']))
+    for d in storage.get_house_devices():
+        if d.get('attempt_ts'): own.append((d['id'],d['attempt_ts']))
+    proposals=[]; found=set()
+    for c in house_habits.find(rows,raw,now,own):
+        action=c['action']
+        old=next((o for o in existing if o.get('action') and (o['action']['entity_id'],o['action']['service'])==(action['entity_id'],action['service'])),None)
+        if old:
+            if old.get('source')!='habit' or old.get('retired'): continue
+            found.add(old['id'])
+            if house_habits.touched(old,asks):
+                c={**old,'habit':c['habit']}
+            else:
+                c={**old,**c}
+            c.update(habit_missing=0,changed_ts=now.timestamp() if c['conditions']!=old['conditions'] else old.get('changed_ts'))
+        else:
+            c.update(id=c['identity'],mode='ask',new=True,retired=False,created_ts=now.timestamp(),changed_ts=now.timestamp(),habit_missing=0)
+            found.add(c['id'])
+        proposals.append((old,c))
+    proposals=_test_proposals(now,proposals,reader,members,places,reject)
+    _guard()
+    with storage.db_lock:
+        _guard()
+        changed=False
+        for old,c in proposals:
+            current=storage.get_house_check(c['id'])
+            if old and (not current or _version(current)!=_version(old)): continue
+            if not old and any(o.get('action') and (o['action']['entity_id'],o['action']['service'])==(c['action']['entity_id'],c['action']['service']) for o in storage.get_house_checks()): continue
+            # Preserve runtime episode and notification claims from the live worker.
+            fields={k:c[k] for k in ('title','question','why','conditions','for_minutes','habit','habit_missing','replay','changed_ts') if k in c}
+            storage.save_house_check({**current,**fields} if current else c)
+            changed=True
+        if nightly_run:
+            for old in existing:
+                if old.get('source')!='habit' or old['id'] in found or old.get('retired'): continue
+                current=storage.get_house_check(old['id'])
+                if not current or _version(current)!=_version(old) or house_habits.touched(current,storage.get_house_asks()): continue
+                if current.get('habit_missed_date')==now.date().isoformat(): continue
+                missing=current.get('habit_missing',0)+1
+                if missing>=house_habits.MISSING_RUNS:
+                    # Keep a private offer claim outside the check, so rediscovery
+                    # after removal can never send the offer again.
+                    house_watch._end_asks(old['id'])
+                    storage.remove_house_check(old['id'])
+                else: storage.update_house_check(old['id'],dict(habit_missing=missing,habit_missed_date=now.date().isoformat()))
+                changed=True
+    try: house_watch.offer_habits(now)
+    except Exception as error: house_watch._log_once('habit-offers','finder',error)
+    return changed
 
 
 def _valid_answer(response):
@@ -1176,6 +1272,14 @@ def _run(now, *, background, request=None, who=None, reserved=False, night=None,
             night.update(completed=sorted(completed), retry=retry)
         retry = failed      # a house with no model has nothing to try again
         _state(last_error=model_error)
+        if not request:
+            try:
+                changed = _habits(now, useful, reader, members, places, reject, background) or changed
+                _state(habits_error=None)
+            except Exception:
+                if cancelled.is_set(): return {'stopped':True}
+                log.exception('House habits discovery failed')
+                _state(habits_error='Habits could not be checked; other checks were saved.')
         if request:
             if returned and returned['id'] in saved:
                 c = saved[returned['id']]
@@ -1192,7 +1296,7 @@ def _run(now, *, background, request=None, who=None, reserved=False, night=None,
         message = str(error) if isinstance(error, RuntimeError) else 'Argyle could not finish looking; please try again.'
         if not cancelled.is_set():
             _state(last_error=message)
-        log.warning('House finder failed (%s)', type(error).__name__)
+        if not cancelled.is_set(): log.warning('House finder failed (%s)', type(error).__name__)
         return {'error': message}
     finally:
         try:

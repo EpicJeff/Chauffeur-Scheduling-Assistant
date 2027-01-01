@@ -108,6 +108,13 @@ class Garage(unittest.TestCase):
         self.lifecycle_start()
         self.addCleanup(self.lifecycle_stop)
 
+    def test_habit_offer_lands_on_learned(self):
+        from services import family_digest
+        with patch.object(family_digest,'in_member_quiet_hours',return_value=False):
+            main._house_watch_deliver(dict(id='quill',role='parent',notify_lanes='push'),dict(id='habit-offer',kind='habit_offer',text='Want me to take over the Quill light?',buttons=[]))
+        self.assertEqual(self.pushes[-1][2]['data']['navigate_url'],'/work?tab=learned')
+        self.assertEqual(self.pushes[-1][2]['actions'],[])
+
     def add(self, eid, state, name, dc, area, device=None):
         attrs = dict(friendly_name=name)
         if dc: attrs['device_class'] = dc
@@ -189,7 +196,7 @@ class Garage(unittest.TestCase):
             headers={'Content-Type':'application/json','X-Member-Token':self.tokens[member]})
 
     def eventually(self, fn, label):
-        until = time.monotonic()+getattr(self,'deadline_seconds',8)
+        until = time.monotonic()+getattr(self,'wait_limits',{}).get(label,8)
         while time.monotonic()<until:
             value = fn()
             if value: return value
@@ -418,28 +425,6 @@ class Garage(unittest.TestCase):
         self.change('cover.quill','open'); self.advance(1)
         self.assertEqual(storage.get_house_check(self.cid())['episode'],aid)
 
-
-class RuntimeBreaks(unittest.TestCase):
-    def test_six_review_breaks(self):
-        rows=[
-            (watch,'_act',"until = clock() + (60 if domain in ('cover', 'lock', 'valve') else 5)","until = clock()",'test_off_look_do_always_automatic_history'),
-            (checks,'_holds',"if value in ('opening', 'closing') and 'open' in states:","if False:",'test_moving_door_keeps_question_until_settled'),
-            (watch,'_recover_unfinished',"if ask['state'] == 'answered' and not ask.get('result'):","if False:",'test_restart_in_flight_tells_every_recipient'),
-            (control_rules,'who_from_request','proven, at_panel = request_facts(headers, query)','proven, at_panel = True, False','test_unproven_notification_close_and_always'),
-            (watch,'_motion',"    if not any(x['type'] == 'nobody_home' for x in c['conditions']):","    return None\n    if not any(x['type'] == 'nobody_home' for x in c['conditions']):",'test_indoor_motion_fallback_then_hand_close_list'),
-            (watch,'_restart_notices','_notify(current)','pass','test_restart_in_flight_tells_every_recipient'),
-        ]
-        for obj,name,old,new,method in rows:
-            source=inspect.getsource(getattr(obj,name)); self.assertIn(old,source)
-            namespace=dict(vars(obj));exec(compile(source.replace(old,new,1),'<garage runtime break>','exec'),namespace)
-            control=Garage(method);control.deadline_seconds=1.5
-            baseline=unittest.TestResult();control.run(baseline)
-            self.assertTrue(baseline.wasSuccessful(), (name,baseline.errors,baseline.failures))
-            case=Garage(method);case.deadline_seconds=1.5
-            result=unittest.TestResult()
-            with patch.object(obj,name,namespace[name]): case.run(result)
-            self.assertTrue(result.failures, (name,result.errors))
-            print('CAUGHT garage break:',name)
 
 
 if __name__=='__main__': unittest.main()

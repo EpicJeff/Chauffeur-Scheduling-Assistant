@@ -1840,7 +1840,7 @@
         const waitingLead = (active.card === 'needs_you' && needs.some(n => n.kind === 'mission_ask'))
             || (active.card === 'projects' && readyBoards.some(b => b.board_id === active.params?.board_id))
             || active.card === 'house_ask' || !!active.suggestion;
-        const summary = !waitingLead && greetingIdx === 0 && dismissedGreetingKeys.size === 0 ? briefLine(rows, needs, clockOpts) : '';
+        const summary = !waitingLead && greetingIdx === 0 && dismissedGreetingKeys.size === 0 && dismissedHouseQuestions.size === 0 ? briefLine(rows, needs, clockOpts) : '';
         const me = currentMember();
         const greet = typeof pwaGreeting === 'function'
             ? pwaGreeting(now.getHours(), me && me.name)

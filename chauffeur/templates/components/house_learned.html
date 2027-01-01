@@ -153,8 +153,8 @@
                         <div class="h-1.5 rounded-full bg-gray-900 overflow-hidden">
                             <div class="h-full bg-blue-500 transition-all" :style="'width:' + Math.max(8, progress.percent) + '%'"></div>
                         </div>
-                        <p x-show="overview.finder && overview.finder.last_error"
-                           x-text="overview.finder ? overview.finder.last_error : ''"
+                        <p x-show="overview.finder && (overview.finder.last_error || overview.finder.habits_error)"
+                           x-text="overview.finder ? (overview.finder.last_error || overview.finder.habits_error) : ''"
                            class="text-xs text-amber-300"></p>
                         <p x-show="overview.watcher && overview.watcher.last_error"
                            x-text="overview.watcher ? overview.watcher.last_error : ''"
@@ -186,8 +186,8 @@
                         </div>
                         <p x-show="stripError" x-text="stripError" role="alert" aria-live="polite"
                            class="text-xs text-red-300"></p>
-                        <p x-show="overview.finder && overview.finder.last_error"
-                           x-text="overview.finder ? overview.finder.last_error : ''"
+                        <p x-show="overview.finder && (overview.finder.last_error || overview.finder.habits_error)"
+                           x-text="overview.finder ? (overview.finder.last_error || overview.finder.habits_error) : ''"
                            role="alert" class="text-xs text-amber-300"></p>
                         <p x-show="overview.watcher && overview.watcher.last_error"
                            x-text="overview.watcher ? overview.watcher.last_error : ''"
@@ -216,13 +216,16 @@
                         <div x-show="overview.watcher && overview.watcher.last_error" role="alert"
                              class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2"
                              x-text="overview.watcher ? overview.watcher.last_error : ''"></div>
-                        <div x-show="overview.finder && overview.finder.last_error" role="alert"
+                        <div x-show="overview.finder && (overview.finder.last_error || overview.finder.habits_error)" role="alert"
                              class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2"
-                             x-text="overview.finder ? overview.finder.last_error : ''"></div>
+                             x-text="overview.finder ? (overview.finder.last_error || overview.finder.habits_error) : ''"></div>
                     </div>
                 </template>
             </div>
         </template>
+
+        <p x-show="overview.finder && overview.finder.habits_info" class="text-xs text-gray-400"
+           x-text="overview.finder ? overview.finder.habits_info : ''"></p>
 
         {# 3. Watch for something (connected, enabled, and not empty first-look) #}
         <template x-if="loaded && overview.connected && overview.settings && overview.settings.enabled && (strip !== 'looking' || overview.checks.length > 0)">
@@ -331,6 +334,7 @@
                                                         <span x-show="c.new && group.key !== 'new'"
                                                               class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 shrink-0">New</span>
                                                     </div>
+                                                    <template x-if="c.habit_offer"><p class="text-xs text-gray-400 mt-0.5" x-text="habitSummary(c)"></p></template>
                                                     <p x-show="silentReason(c)" x-text="silentReason(c)"
                                                        class="text-xs text-gray-400 mt-0.5"></p>
                                                     <p x-show="c.waiting" x-text="waitingLabel(c)"
@@ -338,8 +342,30 @@
                                                 </div>
                                             </button>
 
+                                            <template x-if="c.habit_offer"><div class="flex flex-wrap items-center gap-2">
+                                                <button type="button" data-habit-always @click="setMode(c, 'always', $event)" :disabled="!!rowBusy[c.id]"
+                                                        class="text-xs font-bold px-3.5 py-2 rounded-md bg-teal-600 text-white" x-text="'Do it for me'"></button>
+                                                <button type="button" data-habit-forget @click="confirmForget[c.id] = true" :disabled="!!rowBusy[c.id]"
+                                                        class="text-xs font-bold px-3.5 py-2 rounded-md text-gray-400" x-text="'No thanks'"></button>
+                                                <template x-if="confirmForget[c.id]">
+                                                    <div class="flex flex-wrap items-center gap-2">
+                                                        <button type="button" data-habit-forget-confirm
+                                                                @click="forgetCheck(c)"
+                                                                :disabled="!!rowBusy[c.id]"
+                                                                class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-500 disabled:opacity-50">
+                                                            Forget, and never ask again?
+                                                        </button>
+                                                        <button type="button" data-habit-forget-cancel
+                                                                @click="confirmForget[c.id] = false"
+                                                                :disabled="!!rowBusy[c.id]"
+                                                                class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-300 hover:bg-gray-700 disabled:opacity-50">
+                                                            Cancel
+                                                        </button>
+                                                    </div>
+                                                </template>
+                                            </div></template>
                                             {# Three-way mode radio group usable without unfolding #}
-                                            <div role="radiogroup" :aria-label="'Mode for ' + c.title" data-mode-group
+                                            <div x-show="!c.habit_offer" role="radiogroup" :aria-label="'Mode for ' + c.title" data-mode-group
                                                  @click.stop
                                                  class="inline-flex shrink-0 self-start sm:self-center bg-gray-900 border border-gray-700 rounded-lg p-0.5">
                                                 <label class="cursor-pointer">
@@ -405,6 +431,7 @@
                                                     <div class="space-y-3">
                                                         <div>
                                                             <p class="text-sm font-medium text-gray-100" x-text="'\u201C' + c.question + '\u201D'"></p>
+                                                            <p x-show="c.source === 'habit'" class="text-xs text-gray-400 mt-1" x-text="'Argyle learned this from a habit.'"></p>
                                                             <p x-show="c.why" class="text-xs text-gray-400 mt-1" x-text="c.why"></p>
                                                             <p x-show="!c.can_always" class="text-xs text-gray-400 italic mt-1" x-text="cannotAlwaysText"></p>
                                                         </div>
@@ -544,7 +571,7 @@
                                                                     Forget this check
                                                                 </button>
                                                             </template>
-                                                            <template x-if="confirmForget[c.id]">
+                                                            <template x-if="confirmForget[c.id] && !c.habit_offer">
                                                                 <div class="flex flex-wrap items-center gap-2">
                                                                     <button type="button" data-check-forget-confirm
                                                                             @click="forgetCheck(c)"
@@ -917,6 +944,7 @@ function houseLearnedPage() {
             return HL.groupChecks(this.overview.checks, this.filter);
         },
 
+        habitSummary(c) { return HL.habitSummary(c); },
         silentReason(c) { return HL.silentReasonText(c); },
         waitingLabel(c) { return HL.waitingText(c); },
         forMinutesLabel(m) { return HL.forMinutesText(m); },
@@ -1202,7 +1230,7 @@ function houseLearnedPage() {
             try {
                 const res = await this.postJson(
                     'api/house-watch/checks/' + encodeURIComponent(c.id),
-                    HL.checkModePayload(nextMode)
+                    { ...HL.checkModePayload(nextMode), shown: c.changed_ts }
                 );
                 if (!res.ok) {
                     // Revert radio selection immediately back to the saved mode.

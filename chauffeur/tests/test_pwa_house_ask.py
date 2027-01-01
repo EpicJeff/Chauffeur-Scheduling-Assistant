@@ -163,19 +163,19 @@ const row=(id,extra={})=>({id,text:'<img onerror=quill>',state:'open',importance
  { // Losing the connection while waiting ends the wait, and the message clears when it returns.
   expectedId='w'; rows=[row('w')];const h=new El('div'),stop=pwaMountHouseAsk(h,{id:'w'});await flush();const q=h.children[0].children[0];
   q.children[2].children[0].onclick();await flush();const good=global.fetch;global.fetch=async()=>{throw Error();};
-  await tick();assert(q.children[3].textContent.startsWith('Could not reach the house. Try again. Sent.'));
-  const real=Date.now;Date.now=()=>real()+90001;await tick();assert.equal(pendingTimers.size?[...pendingTimers.values()][0].ms:30000,30000);
+  await tick();assert.equal(h.children[0].querySelector('.ah-house-retry').textContent,'Try again');assert(q.children[3].textContent.startsWith('Could not reach the house. Try again. Sent.'));
+  const real=Date.now;Date.now=()=>real()+90001;await tick();assert.equal(pendingTimers.size?[...pendingTimers.values()][0].ms:10000,10000);
   Date.now=real;global.fetch=good;visibility();await flush();assert(!q.children[3].textContent.includes('Could not reach'));stop();
  }
 
 
- { // A slow action keeps polling at thirty seconds after its initial wait.
+ { // A slow action keeps polling quickly after its initial wait.
   expectedId='slow';rows=[row('slow')];const h=new El('div'),stop=pwaMountHouseAsk(h,{});await flush();
   await h.children[0].children[0].children[2].children[0].onclick();
   const real=Date.now;Date.now=()=>real()+90001;await tick();Date.now=real;
-  assert.equal([...pendingTimers.values()][0].ms,30000);
+  assert.equal([...pendingTimers.values()][0].ms,10000);
   rows=[row('slow',{state:'answered',result:'Finally done'})];await tick();
-  assert.equal(h.children[0].children[0].children[3].textContent,'Finally done');assert.equal(pendingTimers.size,0);stop();
+  assert.equal(h.children[0].children[0].children[3].textContent,'Finally done');assert.equal([...pendingTimers.values()][0].ms,30000);stop();
  }
  { // A poll started before acceptance must not restore the old answer buttons.
   expectedId='race';rows=[row('race')];const h=new El('div'),stop=pwaMountHouseAsk(h,{});await flush();
@@ -187,10 +187,10 @@ const row=(id,extra={})=>({id,text:'<img onerror=quill>',state:'open',importance
  }
  { // A transient first read failure offers a retry that sends another read.
   readStatus=500;rows=[];const h=new El('div'),stop=pwaMountHouseAsk(h,{});await flush();const n=reads;
-  readStatus=200;await h.children[0].querySelector('.ah-house-retry').onclick();await flush();assert.equal(reads,n+1);stop();
+  readStatus=200;assert.equal([...pendingTimers.values()][0].ms,30000);await h.children[0].querySelector('.ah-house-retry').onclick();await flush();assert.equal(reads,n+1);stop();
  }
  { // A forbidden read is remembered until this card closes.
-  rows=[row('denied')];const h=new El('div'),stop=pwaMountHouseAsk(h,{});await flush();readStatus=403;await tick();assert.equal(h.children[0].children.length,1);assert.equal(h.children[0].children[0].textContent,'You do not have access to house questions.');const n=reads;visibility();await flush();assert.equal(reads,n);assert.equal(pendingTimers.size,0);stop();
+  rows=[row('denied')];const h=new El('div'),stop=pwaMountHouseAsk(h,{});await flush();expectedId='denied';await h.children[0].children[0].children[2].children[0].onclick();assert.equal(pwaHouseAskShowing,1);readStatus=403;await tick();assert.equal(pwaHouseAskShowing,0);assert.equal(h.children[0].children.length,1);assert.equal(h.children[0].children[0].textContent,'You do not have access to house questions.');const n=reads;visibility();await flush();assert.equal(reads,n);assert.equal(pendingTimers.size,0);stop();
   const h2=new El('div'),stop2=pwaMountHouseAsk(h2,{});await flush();assert.equal(h2.children[0].children[0].textContent,'You do not have access to house questions.');assert.equal(pendingTimers.size,0);stop2();readStatus=200;
  }
  { // A good read expires a vanished row; a failed read preserves the question.

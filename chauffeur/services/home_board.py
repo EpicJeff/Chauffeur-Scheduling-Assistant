@@ -1120,7 +1120,7 @@ def _driver_index() -> dict:
     return idx
 
 
-def day_schedule(day: datetime.date, sched: dict = None, *, viewer=access.HOUSE) -> dict:
+def day_schedule(day: datetime.date, sched: dict = None, *, viewer=access.HOUSE, daily=None) -> dict:
     """The cached schedule, with ONE day taken from the freshest source there is.
 
     Reported from the wall: an event changed, the schedule re-solved, and the
@@ -1144,18 +1144,17 @@ def day_schedule(day: datetime.date, sched: dict = None, *, viewer=access.HOUSE)
     per-day — calendar colours, the driver roster, the home location.
     """
     sched = sched if sched is not None else (storage.get_cached_schedule() or {})
-    try:
-        daily = (storage.get_cached_daily_schedule(day.isoformat()) or {}).get('schedule')
-    except Exception as e:
-        print(f"[home_board] daily schedule read failed: {e}")
-        daily = None
-    if not daily:
+    if daily is None:
+        try:
+            daily = (storage.get_cached_daily_schedule(day.isoformat()) or {}).get('schedule')
+        except Exception as e:
+            print(f"[home_board] daily schedule read failed: {e}")
+    # A solved day with nothing in it is an answer: its last drive was taken
+    # away. A row without an event list is not one, so the global copy stands.
+    if not isinstance((daily or {}).get('events'), list):
         return access.shared_schedule_view(sched, viewer)
 
     day_ids = {e.get('id') for e in (daily.get('events') or [])}
-    if not day_ids:
-        return access.shared_schedule_view(sched, viewer)
-
     # Authoritative for the whole DAY, not only for the ids it happens to list.
     # An event the re-solve dropped is gone from the daily row, so keying the
     # merge on that row's ids alone would leave its assignment behind — a

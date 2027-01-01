@@ -1535,6 +1535,7 @@ HOUSE_WATCH_DESCRIPTION = (
     'stop asking about the pool lights, what are you watching, or just do that every time. '
     'Use house for one-off device commands and questions about the state now. Actions: list, watch_for (text), set_mode (check and mode), '
     'forget (check), answer (ask and answer). Check and ask accept an id or title words. '
+    'For a habit offer, take over means set_mode always; use its id or device title words as check. '
     'Choosing always or forget requires the person to have explicitly said so. Parents manage checks; '
     'included adults may answer their questions. Never available to missions.')
 HOUSE_WATCH_SCHEMA = {'type': 'object', 'properties': {

@@ -3590,6 +3590,12 @@ def update_house_check(check_id, fields):
         save_house_check({**row, **fields})
         return True
 
+def remove_house_check(check_id):
+    with db_lock:
+        deletion.check()
+        house_checks_table.remove(Query().id == check_id)
+
+
 def get_house_asks():
     return _house_rows(house_asks_table)
 

@@ -52,7 +52,7 @@ def mode() -> str:
     return 'external' if base else 'unconfigured'
 
 
-def _request(method, path, json_body=None, params=None, timeout=None):
+def _request(method, path, json_body=None, params=None, timeout=None, on_status=None):
     base, token = _base_and_token()
     if not base:
         return None
@@ -62,6 +62,7 @@ def _request(method, path, json_body=None, params=None, timeout=None):
             headers={'Authorization': f'Bearer {token}',
                      'Content-Type': 'application/json'},
             json=json_body, params=params, timeout=timeout or _TIMEOUT)
+        if on_status: on_status(resp.status_code)
         if resp.status_code >= 400:
             print(f"[ha_api] {method} {path} -> {resp.status_code}: {resp.text[:200]}")
             return None
@@ -378,6 +379,51 @@ def get_attribute_history(entity_id: str, since: str, ttl: float = 30) -> list:
         elif held:
             return held[1]
     return rows
+
+
+LOGBOOK_URL_LIMIT = 6000
+
+
+def read_logbook(entity_ids, start, end, *, guard=None, on_read=None, on_status=None):
+    """Bounded, uncached batches; failure in any batch invalidates all evidence."""
+    import datetime as dt
+    from urllib.parse import quote, urlencode
+    start, end = start.astimezone(), end.astimezone()
+    path = '/logbook/' + quote(start.isoformat())
+    def params(ids):
+        return {'entity': ','.join(ids), 'end_time': end.isoformat()}
+    batches=[]; batch=[]
+    for eid in entity_ids:
+        if len(path+'?'+urlencode(params(batch+[eid]))) >= LOGBOOK_URL_LIMIT:
+            if not batch: return None
+            batches.append(batch); batch=[]
+        batch.append(eid)
+        if len(path+'?'+urlencode(params(batch))) >= LOGBOOK_URL_LIMIT: return None
+    if batch: batches.append(batch)
+    result=[]
+    for batch in batches:
+        if guard: guard()
+        if on_read: on_read()
+        try:
+            data = _request('GET', path, params=params(batch), timeout=30, on_status=on_status)
+            if not isinstance(data,list): return None
+            valid=[]; usable=0
+            for row in data:
+                try:
+                    if not isinstance(row,dict) or not row.get('entity_id') or not isinstance(row.get('entity_id'),str): continue
+                    dt.datetime.fromisoformat(row['when'].replace('Z','+00:00'))
+                    if row.get('context') is not None and not isinstance(row['context'],dict): continue
+                    if isinstance(row.get('state'),str):
+                        valid.append(row); usable+=1
+                    else:
+                        # A missing reading breaks continuity, but is not evidence.
+                        valid.append({**row, 'state':'unavailable'})
+                except (KeyError,TypeError,ValueError): continue
+            if data and not usable: return None
+            result.extend(valid)
+        except Exception:
+            return None
+    return result
 
 
 def read_history(entity_id, days, attribute=None):

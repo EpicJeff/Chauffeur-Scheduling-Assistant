@@ -985,7 +985,7 @@ def test_round2_mutations():
         ('replay_place', '_proposals', "changed_places = {p['id'] for p in places if p not in initial_places}", 'changed_places = set()'),
         ('move', '_places_from_answers', "q['sources'] = [x for x in q['sources'] if x['entity_id'] not in source_ids]", 'pass'),
         ('person_place', '_places_from_answers', "if any(q.get('by_person') or q['id'] in partial for q in overlaps):", 'if False:'),
-        ('hazard', '_proposals', "old.get('source') == 'hazard' or checks.is_hazard(old, catalogue)", 'False'),
+        ('hazard', '_proposals', "old.get('source') in ('hazard', 'habit') or checks.is_hazard(old, catalogue)", 'False'),
         ('narrowing', '_proposals', 'not _narrower(old, c)', 'False'),
         ('days_count', '_test_proposals', 'len(watched) > len(dates) / 2', 'len(watched) > 0'),
         ('days_seconds', '_test_proposals', '>= 43200', '>= 1'),

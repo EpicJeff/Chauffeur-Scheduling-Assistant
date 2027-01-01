@@ -8,7 +8,7 @@ import threading
 import time
 
 from services import storage, ha_api, ha_events, control_rules
-from services import house_checks as checks, house_places
+from services import house_checks as checks, house_places, house_drives
 
 log = logging.getLogger(__name__)
 WANTED = {
@@ -129,8 +129,16 @@ def _snapshot(now, rows):
                         {e: since for e, (_, since) in seen.items()})
 
 
+def _needs_drives(c):
+    conditions = c.get('conditions')
+    return c.get('mode') != 'off' and not c.get('retired') and isinstance(conditions, list) and any(
+        isinstance(x, dict) and x.get('type') in checks._DRIVE_TYPES for x in conditions)
+
+
 def world(now):
-    return _snapshot(now, {r['entity_id']: r for r in ha_api.get_states(ttl=60)})
+    w = _snapshot(now, {r['entity_id']: r for r in ha_api.get_states(ttl=60)})
+    if any(_needs_drives(c) for c in storage.get_house_checks()): w.drives = house_drives.upcoming(now)
+    return w
 
 
 def _entities(c):
@@ -224,11 +232,15 @@ def _reason(c, now):
         return 'Watching has not been started.'
     if c.get('retired'):
         return 'This check was retired.'
-    if c.get('replay', {}).get('status') != 'ready' and c.get('source') != 'hazard' and not c.get('switched_on'):
+    if c.get('replay', {}).get('status') != 'ready' and c.get('source') != 'hazard' and not (c.get('source')=='habit' and c.get('replay',{}).get('status')=='frequent') and not c.get('switched_on'):
         return 'This check has not passed replay.'
     hour = now.strftime('%H:%M')
     a, b = s['quiet_start'], s['quiet_end']
     quiet = a <= hour < b if a < b else a != b and (hour >= a or hour < b)
+    from services import house_habits
+    if c.get('source')=='habit' and not house_habits.touched(c,storage.get_house_asks()):
+        if quiet or not c.get('habit_offer_sent'):
+            return 'This habit is waiting for its offer or for quiet hours to end.'
     if not checks.may_ask(c['importance'], s['sensitivity'], quiet):
         return 'Quiet hours or sensitivity keep this question silent.'
     return None
@@ -252,6 +264,10 @@ def _blocked(c, busy=None):
     busy = _busy(c) if busy is None and action else busy
     row = storage.get_house_device(action['entity_id']) if action else None
     return bool(row and (row.get('blocked') and not row.get('in_progress') or row.get('in_progress') and not busy))
+
+
+def _evaluate(c, w):
+    return checks.evaluate(c, w, failed_attempt=c.get('source')=='habit' and _blocked(c))
 
 
 def _busy(c):
@@ -302,6 +318,57 @@ def ask_view(ask, busy=None):
     member = storage.get_member(ask.get('answered_by')) if ask.get('answered_by') else None
     view['answered_by'] = member.get('name') if member else ask.get('answered_name')
     return view
+
+
+def offer_habits(now, known_checks=None):
+    """Claim each parent's offer before enqueueing; no ledger reads when idle."""
+    from services import house_habits, family_digest
+    candidates=[c for c in (storage.get_house_checks() if known_checks is None else known_checks)
+                if c.get('source')=='habit' and not c.get('retired') and not c.get('habit_offer_complete')
+                and c.get('mode') in ('ask','off') and not house_habits.touched(c)]
+    if not candidates: return
+    s=_settings(); hour=now.strftime('%H:%M'); a,b=s['quiet_start'],s['quiet_end']
+    quiet=a<=hour<b if a<b else a!=b and (hour>=a or hour<b)
+    if _halt.is_set() or _closing or _send is None or not s['enabled'] or not s['started'] or s['sensitivity']=='low' or quiet or not 9<=now.hour<20: return
+    deliveries=[]
+    with storage.db_lock:
+        sent=dict(storage.get_app_state('house.habits.offered',{}))
+        asks=storage.get_house_asks()
+        parents=[m for m in _recipients() if m.get('role')=='parent']
+        pending=[]
+        for old in candidates:
+            c=storage.get_house_check(old['id'])
+            if not c or c.get('retired') or house_habits.touched(c,asks): continue
+            pending.append(c)
+        for member in parents:
+            try: quiet_member=family_digest.in_member_quiet_hours(member,now)
+            except Exception: quiet_member=False
+            if quiet_member: continue
+            owed=[]
+            for c in pending:
+                claim=sent.get(c['identity'],{})
+                # Legacy timestamp claims were household-wide; never repeat them.
+                if not isinstance(claim,dict) or member['id'] in claim: continue
+                sent[c['identity']]={**claim,member['id']:now.isoformat()}
+                owed.append(c)
+            if owed: deliveries.append((member,owed))
+        if deliveries: storage.set_app_state('house.habits.offered',sent)
+        for c in pending:
+            claim=sent.get(c['identity'],{})
+            complete=not isinstance(claim,dict) or bool(parents) and all(m['id'] in claim for m in parents)
+            flags=dict(habit_offer_sent=bool(claim),habit_offer_complete=complete)
+            # A parent in quiet hours keeps this pending for hours: write only a change.
+            if any(c.get(k,False)!=v for k,v in flags.items()): storage.update_house_check(c['id'],flags)
+    for member,pending in deliveries:
+        days=pending[0]['habit'].get('days') or next((x['days'] for x in pending[0]['conditions'] if x['type']=='weekday'),[])
+        night=pending[0]['habit'].get('night')
+        frequency=('on Monday to Friday nights' if night else 'most weekdays') if days==list(checks.WEEKDAYS[:5]) else ('on weekend nights' if night else 'most weekends') if days==list(checks.WEEKDAYS[5:]) else 'most days'
+        title=pending[0]['title'].rsplit(' at ',1)[0]
+        title=title[:1].lower()+title[1:]
+        daily=all(not any(x['type']=='weekday' for x in c['conditions']) for c in pending)
+        text=('You '+title+' around '+pending[0]['habit']['around']+' '+frequency+'. Want me to do it?' if len(pending)==1 else 'I noticed '+str(len(pending))+(' things you do most days.' if daily else ' habits.')+' Want me to take some over?')
+        try: _send(member,dict(id='habit-offer',kind='habit_offer',text=text,buttons=[],url='/work?tab=learned'))
+        except Exception as error: _log_once('habit-offer',member['id'],error)
 
 
 def _notify(ask):
@@ -375,16 +442,24 @@ def _stuck(c, rows, now):
         rows[eid]['state'], _local(rows[eid].get('last_changed')), now) for eid in ids)
 
 
-def _next_boundary(c, now, rows):
+def _next_boundary(c, now, rows, drives=None):
     """Time and place evidence can change truth without an HA event."""
     times = []
     for condition in c['conditions']:
-        if condition['type'] == 'between':
-            for key in ('start', 'end'):
-                hour, minute = map(int, condition[key].split(':'))
+        kind = condition['type']
+        if kind in checks._DRIVE_TYPES:
+            times.extend(d.timestamp() + .000001 for d in (drives or []))
+            if kind == 'drive_within':
+                times.extend(d.timestamp() - condition['minutes'] * 60 for d in (drives or []))
+            else:
                 for day in (0, 1):
-                    boundary = (now + dt.timedelta(days=day)).replace(hour=hour, minute=minute, second=0, microsecond=0)
-                    times.extend(boundary.replace(fold=f).timestamp() for f in (0, 1))
+                    date = now + dt.timedelta(days=day)
+                    times.extend(date.replace(hour=h, minute=0, second=0, microsecond=0, fold=0).timestamp() for h in (0, checks.NIGHT_ENDS))
+        if condition['type'] == 'weekday':
+            times.append(dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time()).timestamp())
+        if condition['type'] == 'between':
+            for day in (0, 1):
+                times.extend(edge.timestamp() for edge in checks.window_bounds(condition, now + dt.timedelta(days=day)))
         if condition['type'] == 'place_empty':
             p = next((p for p in storage.get_house_places() if p['id'] == condition['place_id']), None)
             if p:
@@ -425,6 +500,7 @@ def tick(now=None, changed=None):
         _clear_devices(rows)
         w = _snapshot(now, rows)
         all_checks = storage.get_house_checks()
+        if any(_needs_drives(c) for c in all_checks): w.drives = house_drives.upcoming(now)
         place_inputs = {}
         for p in storage.get_house_places():
             try:
@@ -435,6 +511,7 @@ def tick(now=None, changed=None):
         unread = set()
         for c in all_checks:
             try:
+                if _needs_drives(c) and w.drives is None: unread.add(c['id'])
                 inputs = {x['entity_id'] for x in c['conditions'] if 'entity_id' in x}
                 for x in c['conditions']:
                     if x['type'] in ('nobody_home', 'somebody_home'): inputs.update(people_inputs)
@@ -457,6 +534,8 @@ def tick(now=None, changed=None):
             except Exception as error:
                 _deadlines.pop(c['id'], None)
                 _log_once('check', c['id'], error)
+        try: offer_habits(now, all_checks)
+        except Exception as error: _log_once('habit-offers', 'pass', error)
         _first = False
         _next_due = min(_deadlines.values(), default=float('inf'))
         if _last_prune is None or now.timestamp() - _last_prune >= 3600:
@@ -477,8 +556,8 @@ def _tick_check(c, now, rows, w, selected):
     if _busy(c) and cid in _began:
         _deadlines.pop(cid, None)
         return
-    boundary = _next_boundary(c, now, rows)
-    value = checks.evaluate(c, w)
+    boundary = _next_boundary(c, now, rows, w.drives)
+    value = _evaluate(c, w)
     moving_ids = checks.moving_ids(c, w)
     if checks.unknown_beyond_movement(c, w):
         _began.pop(cid, None)
@@ -762,7 +841,9 @@ def _act(ask_id, who):
                 lost_indoor = True
             rows[eid] = row or {'entity_id': eid, 'state': 'unavailable'}
         now = dt.datetime.now()
-        value = checks.evaluate(c, _snapshot(now, rows))
+        fresh_world = _snapshot(now, rows)
+        if _needs_drives(c): fresh_world.drives = house_drives.upcoming(now)
+        value = _evaluate(c, fresh_world)
         if not checks.action_allowed(c, {eid:r.get('attributes',{}) for eid,r in rows.items()}):
             return _finish(ask_id, 'refused', 'This action is no longer permitted.')
         if row and not ha_api.states_unreachable():
@@ -833,7 +914,7 @@ def _cancel_or_question(ask, c, who, claim=False):
             # Before this worker claims, every in-progress row belongs to an old attempt.
             question = stale_tap or ask.get('auto') and (c.get('question_only') or c.get('mode') != 'always' or c.get('always_by') != who.member_id or _blocked(c, busy=False))
             if claim and not question:
-                storage.update_house_ask(ask['id'], {'call_attempted': True})
+                storage.update_house_ask(ask['id'], {'call_attempted': True, 'call_attempted_ts': time.time()})
                 storage.save_house_device(dict(id=c['action']['entity_id'],
                                                action=device['action'] if device and (device.get('blocked') or device.get('in_progress')) else c['action'],
                                                attempt_ts=time.time(), blocked=False, in_progress=True, ask_id=ask['id']))
@@ -872,7 +953,7 @@ def _same(a, b):
                ('conditions', 'action', 'for_minutes', 'importance', 'source', 'mode', 'retired'))
 
 
-def set_mode(check_id, mode, who, *, _retired=False, _approved=False):
+def set_mode(check_id, mode, who, *, _retired=False, _approved=False, shown=None):
     if mode not in checks.MODES:
         return {'error': 'Unknown mode.'}
     if who.member_id not in {m['id'] for m in _recipients()}:
@@ -892,7 +973,7 @@ def set_mode(check_id, mode, who, *, _retired=False, _approved=False):
         c = storage.get_house_check(check_id)
         if not c or c.get('retired'):
             return {'error': 'This check is retired or missing.'}
-        if not _same(c, original): return {'error':'This check just changed. Look again.'}
+        if not _same(c, original) or shown is not None and shown != c.get('changed_ts'): return {'error':'This check just changed. Look again.'}
         if c.get('mode')==mode and not _retired:
             storage.update_house_check(check_id,{'always_reason': None, 'switched_on': mode != 'off',
                                                   'always_by': who.member_id if mode=='always' else None,

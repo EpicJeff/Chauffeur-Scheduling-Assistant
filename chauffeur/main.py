@@ -16334,7 +16334,7 @@ def _house_watch_deliver(member, view):
         if not ask or ask.get('state')!='open': return
     urgent = _house_watch_urgent(view)
     if not urgent and family_digest.in_member_quiet_hours(member): return
-    path = _card_notification_path(member, 'house_ask', {'id': view['id']}, '/app')
+    path = '/work?tab=learned' if view.get('kind')=='habit_offer' else _card_notification_path(member, 'house_ask', {'id': view['id']}, '/app')
     body = view.get('result') or view.get('text') or ''
     if view.get('test'): body = 'This is a test. ' + body
     buttons = [b for b in view.get('buttons', []) if b['answer'] in ('do', 'not_now', 'never')]
@@ -27788,6 +27788,9 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
                 ui_events_for_day.append(e)
 
         daily_schedule = {
+            # A quick solve has no routes: a reader must not take their absence
+            # for "nobody drives" (services/house_drives.py).
+            "draft": bool(draft),
             "assignments": base['assignments'],
             "car_assignments": base.get('car_assignments', {}),
             "assist_assignments": base.get('assist_assignments', {}),

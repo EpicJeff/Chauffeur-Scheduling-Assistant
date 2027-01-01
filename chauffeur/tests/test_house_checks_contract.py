@@ -159,6 +159,40 @@ def test_review_switch_relays():
                 {'switch.doorway': {'friendly_name': 'Outdoor pump'}})
 
 
+
+def test_weekday_condition():
+    c = good([state(LAMP, 'on'), {'type': 'weekday', 'days': ['fri', 'mon', 'mon']}])
+    assert c['conditions'][1]['days'] == ['mon', 'fri']
+    world = lambda day: hc.World(NOON + datetime.timedelta(days=day), {LAMP: 'on'})
+    assert hc.evaluate(c, world(0)) is True and hc.evaluate(c, world(1)) is False  # NOON is a Monday
+    for days in ([], ['monday'], list(hc.WEEKDAYS), 'mon', [1]):
+        refused([state(LAMP, 'on'), {'type': 'weekday', 'days': days}])
+    refused([state(LAMP, 'on'), {'type': 'weekday', 'days': ['mon']}, {'type': 'weekday', 'days': ['tue']}])
+    # New days, like new hours, do not bring a retired check back.
+    assert c['identity'] == good([state(LAMP, 'on')])['identity']
+
+
+def test_drive_conditions():
+    early = good([state(LAMP, 'on'), {'type': 'first_drive_before', 'time': '07:30'}])
+    soon = good([state(LAMP, 'on'), {'type': 'drive_within', 'minutes': 30}])
+    at = lambda day, hour, minute=0: datetime.datetime(2027, 1, day, hour, minute)
+    ask = lambda c, now, drives: hc.evaluate(c, hc.World(now, {LAMP: 'on'}, drives=drives))
+    for c in (early, soon):
+        assert ask(c, NOON, None) is None and ask(c, NOON, []) is False
+    assert ask(early, at(4, 21), [at(5, 7)]) is True
+    assert ask(early, at(4, 21), [at(5, 7, 30)]) is False
+    assert ask(early, at(5, 1), [at(5, 7)]) is True, 'after midnight the coming morning is today'
+    assert ask(early, at(4, 5), [at(4, 7)]) is False, 'this morning is not tomorrow'
+    assert ask(soon, NOON, [at(4, 12, 30)]) is True
+    assert ask(soon, NOON, [at(4, 12, 31)]) is False and ask(soon, NOON, [at(4, 11, 59)]) is False
+    assert early['identity'] == good([state(LAMP, 'on'), {'type': 'first_drive_before', 'time': '08:00'}])['identity']
+    assert early['identity'] != soon['identity']
+    for bad in ({'type': 'first_drive_before', 'time': '7:30'}, {'type': 'first_drive_before', 'time': None},
+                {'type': 'drive_within', 'minutes': 0}, {'type': 'drive_within', 'minutes': True},
+                {'type': 'drive_within', 'minutes': hc.MAX_DRIVE_MINUTES + 1}):
+        refused([state(LAMP, 'on'), bad])
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('test_') and callable(fn):

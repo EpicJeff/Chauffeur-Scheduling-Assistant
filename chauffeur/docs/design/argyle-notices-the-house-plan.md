@@ -50,8 +50,12 @@ Design: `argyle-notices-the-house.md`. Paths are under `chauffeur/`. Every task 
 
 ## Piece 2: habits and the family's day
 
-**Task 10. Habits** (Codex): repeated hand actions at similar times become an offer to take over.
-**Task 11. Calendar conditions** (Codex): first drive tomorrow and next departure as condition types.
+Contract (Claude, done): conditions `weekday {days}`, `first_drive_before {time}` and `drive_within {minutes}` in `house_checks.py`. `World.drives` is the local times the household leaves from now through the end of tomorrow; `[]` means none and `None` means not known.
+
+**Task 10. Habits** (Codex): plain code finds what people do by hand at similar times, from Home Assistant's logbook, never counting automations or Argyle's own actions. A habit is an ordinary check with `source: 'habit'`, minor unless it is a door, garage or lock. Argyle offers each habit once in a notification, and the Learned page lists them with **Do it for me** and **No thanks**. Files: `services/house_habits.py`, `ha_api.py`, `house_finder.py`, `house_replay.py`, `house_watch.py`, `house_learned.py`, the Learned page.
+
+**Task 11. Calendar conditions** (Codex): fill `World.drives` from the schedule, wake the watcher for it, offer both types to the finder, and say them in plain words. No titles or places leave the house. Past drives are not stored, so replay treats them as true and reports the most a check would have asked.
+
 **Task 12. Land piece 2** (Claude).
 
 ## Reviews

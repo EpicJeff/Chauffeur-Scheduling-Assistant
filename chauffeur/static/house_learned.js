@@ -103,7 +103,8 @@
     }
 
     function silentReasonText(check) {
-        if (!check || check.speaks || !check.silent_reason) return '';
+        // An offer's own buttons say what happens next.
+        if (!check || check.speaks || check.habit_offer || !check.silent_reason) return '';
         return String(check.silent_reason);
     }
 
@@ -142,8 +143,8 @@
             const daysWord = days === 1 ? 'day' : 'days';
             return {
                 tested: true,
-                text: 'Would have asked ' + count + ' ' + timesWord + ' in ' + days + ' ' + daysWord,
-                recent: Array.isArray(r.recent) ? r.recent.slice(0, 5) : [],
+                text: r.drives_assumed ? 'The rest of this was true on ' + (r.true_days || 0) + ' of ' + (r.tested_days ?? days) + ' days. It asks only before a drive.' : 'Would have asked ' + count + ' ' + timesWord + ' in ' + days + ' ' + daysWord,
+                recent: !r.drives_assumed && Array.isArray(r.recent) ? r.recent.slice(0, 5) : [],
             };
         }
         return {
@@ -228,6 +229,12 @@
         return String(a.id || '').localeCompare(String(b.id || ''));
     }
 
+    function habitSummary(check) {
+        const h = check && check.habit;
+        const group = h && Array.isArray(h.days) ? (h.days.join(',') === 'mon,tue,wed,thu,fri' ? (h.night ? 'Monday to Friday nights. ' : 'Monday to Friday. ') : h.days.join(',') === 'sat,sun' ? (h.night ? 'Weekend nights. ' : 'Weekends. ') : 'Every day. ') : '';
+        return h ? group + 'Done by hand on ' + h.days_done + ' of ' + h.days_counted + ' days, around ' + h.around : '';
+    }
+
     function groupChecks(checks, filter) {
         const mode = filter || 'all';
         const filtered = (checks || []).filter(c => {
@@ -239,7 +246,7 @@
             return true;
         });
 
-        if (mode === 'off') {
+        if (mode === 'off' && !filtered.some(c => c.habit_offer)) {
             if (!filtered.length) return [];
             return [{
                 key: 'off',
@@ -251,6 +258,7 @@
         }
 
         const buckets = {
+            habits: [],
             new: [],
             urgent: [],
             important: [],
@@ -258,7 +266,9 @@
             off: [],
         };
         for (const c of filtered) {
-            if (c.new) {
+            if (c.habit_offer) {
+                buckets.habits.push(c);
+            } else if (c.new) {
                 buckets.new.push(c);
             } else if (c.mode === 'off') {
                 buckets.off.push(c);
@@ -272,6 +282,7 @@
         }
 
         const defs = [
+            { key: 'habits', label: 'Habits you could hand over', foldable: false, defaultFolded: false, byImp: false },
             { key: 'new', label: 'New', foldable: false, defaultFolded: false, byImp: true },
             { key: 'urgent', label: 'Urgent', foldable: false, defaultFolded: false, byImp: false },
             { key: 'important', label: 'Important', foldable: false, defaultFolded: false, byImp: false },
@@ -527,6 +538,7 @@
         pollIntervalMs,
         filterCounts,
         groupChecks,
+        habitSummary,
         settingsPayload,
         checkModePayload,
         clearHoursPayload,

@@ -408,6 +408,57 @@ def run_all():
             check('Home Assistant event stream reconnected.' in strip_txt, 'watcher.last_error hidden')
             check('Last model call timed out.' in strip_txt, 'finder.last_error hidden')
 
+            # Habits reuse Always permission handling and the existing Forget confirmation.
+            ov = _base_overview()
+            habit = copy.deepcopy(next(c for c in ov['checks'] if c['id']=='chk-porch'))
+            habit.update(id='chk-habit',title='Turn off the Quill porch light at 23:10',source='habit',mode='ask',changed_ts=17,new=True,habit_offer=True,habit=dict(days=['mon','tue','wed','thu','fri'],days_done=18,days_counted=21,around='23:00',span_minutes=20))
+            habit['watches'].extend(['A condition this page does not know', 'Monday to Friday nights', 'Someone leaves before 07:30 the next morning', 'Someone leaves within 30 minutes'])
+            habit['replay'].update(drives_assumed=True,true_days=10,tested_days=10,reason='It asks only before a drive.',recent=[{'at':'2027-01-01T05:47:00'}])
+            ov['checks'].append(habit)
+            state['overview']=ov
+            for width,height in ((390,844),(1440,900)):
+                page.set_viewport_size(dict(width=width,height=height))
+                page.goto(served.url('work?tab=learned'),wait_until='domcontentloaded')
+                row=page.locator('[data-check-id="chk-habit"]')
+                row.locator('[data-habit-always]').wait_for(state='visible')
+                check('Done by hand on 18 of 21 days, around 23:00' in row.inner_text(),'habit evidence visible')
+                groups=page.locator('[data-check-group]').evaluate_all('els => els.map(e => e.getAttribute("data-check-group"))')
+                check(groups[0]=='habits','habits above importance groups')
+                row.locator('[data-habit-forget]').focus()
+                page.keyboard.press('Enter')
+                confirm=row.locator('[data-habit-forget-confirm]')
+                confirm.wait_for(state='visible')
+                if os.environ.get('PWA_REVIEW_OUTPUT'):
+                    page.screenshot(path=os.path.join(os.environ['PWA_REVIEW_OUTPUT'],f'no-thanks-{width}.png'))
+                check(row.locator('[data-check-toggle]').get_attribute('aria-expanded')=='false','No thanks must keep details folded')
+                box=confirm.bounding_box()
+                check(box and box['y']+box['height']<=height,'confirmation stays in viewport')
+                confirm.focus(); page.keyboard.press('Tab')
+                check(row.locator('[data-habit-forget-cancel]').evaluate('e => e === document.activeElement'),'keyboard reaches Cancel')
+                row.locator('[data-habit-forget-cancel]').click()
+                row.locator('[data-check-toggle]').click()
+                check('A condition this page does not know' in row.inner_text(),'unknown condition fallback remains readable')
+                for words in ('Monday to Friday nights', 'Someone leaves before 07:30 the next morning', 'Someone leaves within 30 minutes', 'The rest of this was true on 10 of 10 days. It asks only before a drive.'):
+                    check(words in row.inner_text(),'drive/habit words missing: '+words)
+                check('05:47' not in row.inner_text(), 'drive replay must not show recent examples')
+                row.locator('[data-check-toggle]').click()
+                def stale_habit(method,path,body,st):
+                    if path=='/checks/chk-habit' and method=='POST':
+                        check(body.get('shown')==17,'tap must carry shown timestamp')
+                        for item in st['overview']['checks']:
+                            if item['id']=='chk-habit': item.update(title='Turn off the Quill porch light at 22:10',changed_ts=18)
+                        return 409,{'detail':'This check just changed. Look again.'}
+                    return None
+                state['handler']=stale_habit
+                row.locator('[data-habit-always]').click()
+                row.locator('[data-row-message]').wait_for(state='visible')
+                check('This check just changed. Look again.' in row.inner_text(),'stale tap explains refusal')
+                page.wait_for_function("document.querySelector('[data-check-id=\"chk-habit\"]').innerText.includes('22:10')")
+                check(next(c for c in ov['checks'] if c['id']=='chk-habit')['mode']=='ask','stale tap changes no mode')
+                state['handler']=None
+                habit.update(title='Turn off the Quill porch light at 23:10',changed_ts=17)
+                _check_no_overflow(page,width,'habit offers')
+
             # 4. Group order, Off folded, can_always=false, waiting text, mode change + refused revert + PIN refusal + 409.
             state['overview'] = _base_overview()
             state['calls'].clear()

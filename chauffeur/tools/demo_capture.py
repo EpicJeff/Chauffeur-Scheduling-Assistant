@@ -76,7 +76,7 @@ OPT_IN_SHOTS = (
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-fun-screen', 'argyle-home-project-board')
 OPT_IN_SHOTS += ('argyle-home-offer', 'argyle-home-memory', 'argyle-home-celebration', 'argyle-home-followup', 'argyle-fun-settings')
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
-OPT_IN_SHOTS += ('house-learned', 'argyle-home-house-ask')
+OPT_IN_SHOTS += ('house-learned', 'house-habits', 'house-drives', 'argyle-home-house-ask')
 OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day', 'argyle-home-family-week')
 OPT_IN_SHOTS += ('argyle-ideas-settings',)
 OPT_IN_SHOTS += ('twin-line-corner',)
@@ -304,6 +304,8 @@ SURFACE_LABELS['argyle-home-project-board'] = 'Selected project board in Argyle 
 SURFACE_LABELS['argyle_home_built'] = 'Built card in Argyle home'
 SURFACE_LABELS['argyle_home_offer'] = 'Reply card with offer in Argyle home'
 SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
+SURFACE_LABELS['house-habits'] = 'Learned habits to hand over'
+SURFACE_LABELS['house-drives'] = 'A check before an early drive'
 SURFACE_LABELS['house-learned'] = 'Learned house checks with garage details open'
 SURFACE_LABELS['argyle-home-house-ask'] = 'Garage question in the Argyle greeting'
 SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle home'
@@ -585,6 +587,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'argyle-fun-screen') ready = seen('#pwa-fun-overlay .ah-fun-full [data-fun-ask]');
   if (shot === 'argyle-fun-settings') ready = seen('#pwa-fun-overlay .ah-fun-full [data-fun-section="settings"] [data-fun-setting-key="fun_offers_per_week"]');
   if (shot === 'argyle-home-project-board') ready = seen('#pwa-home .ah-card-host [data-board-sheet][data-open="true"] [data-board-body]');
+  if (shot === 'house-drives') ready = seen(final ? '[data-check-id="demo-drive-quill"] [data-check-details]' : '[data-check-id="demo-drive-quill"]')
+  if (shot === 'house-habits') ready = seen('[data-check-id="demo-habit-quill"]')
   if (shot === 'house-learned') ready = seen('[data-check-id="demo-watch-garage"]')
     && (!final || seen('[data-check-id="demo-watch-garage"] [data-check-details]'));
   if (shot === 'argyle-home-house-ask') ready = seen('#pwa-home .ah-greeting-card-host .ah-house-question')
@@ -3094,6 +3098,17 @@ def _capture_pages(served, data, token, out, shots):
     with _open_browser(served, launch_args=launch_args, device_scale_factor=1,
                        reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as desktop:
         desktop.set_viewport_size(dict(width=1600, height=900))
+        if 'house-habits' in shots:
+            setup_page(desktop, restrict=False)
+            goto_surface(desktop, 'house-habits', 'work?tab=learned')
+            desktop.locator('[data-check-id="demo-habit-quill"] [data-habit-always]').wait_for(state='visible')
+            save(desktop, 'house-habits')
+        if 'house-drives' in shots:
+            setup_page(desktop, restrict=False)
+            goto_surface(desktop, 'house-drives', 'work?tab=learned')
+            desktop.locator('[data-check-id="demo-drive-quill"] [data-check-toggle]').click()
+            desktop.locator('[data-check-id="demo-drive-quill"] [data-check-details]').wait_for(state='visible')
+            save(desktop, 'house-drives')
         if 'house-learned' in shots:
             setup_page(desktop, restrict=False)
             goto_surface(desktop, 'house-learned', 'work?tab=learned')
@@ -5585,9 +5600,12 @@ def _run_worker(out, shots, now, guard):
         if 'argyle-home-project-board' in shots:
             from tools.demo_seed import seed_argyle_project_card
             data['argyle_project_card'] = seed_argyle_project_card()
-        if any(s in shots for s in ('house-learned', 'argyle-home-house-ask')):
+        if any(s in shots for s in ('house-learned', 'house-habits', 'house-drives', 'argyle-home-house-ask')):
             from tools.demo_seed import seed_house_watch
             data['house_watch'] = seed_house_watch(fake)
+            if any(s in shots for s in ('house-habits', 'house-drives')):
+                from tools.demo_seed import seed_house_habits
+                seed_house_habits(fake)
         if any(s in shots for s in ('argyle-home-mission-ask', 'argyle-home-board-ready')):
             from tools.demo_seed import seed_argyle_waiting
             data['argyle_waiting'] = {s: seed_argyle_waiting(s) for s in
