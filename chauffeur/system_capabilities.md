@@ -1,6 +1,15 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1276 (2027-01-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1277 (2027-01-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1277 (2027-01-01, Python and node tests, a stand-in Home Assistant, manager look in Chrome on demo data; NOT run on a real house): Argyle tells lights that come and go by themselves from lights somebody left on.**
+
+Design `docs/design/argyle-notices-the-house.md`, section 8. From the owner's first list, where camera spotlights were listed as left on.
+
+- **Evidence, never the name** (`services/house_automatic.py`), for lights and switches, from the history the nightly look already reads. One of three: it is part of a device with a camera or person detector and its runs last 30 minutes or less (a camera light may have one longer run in five to nineteen, and counts with no history yet); it came on and went off at least 3 times on 2 dates while every linked phone was out, 10 minutes clear of anyone leaving or returning, at least a quarter as often as at other times in the hours it runs; or it comes on and goes off at set times, within about 3 minutes on nine days of ten. Once recognised it stays so until the history speaks against it, or for 30 days without new evidence.
+- **What follows.** Argyle suggests no "left on" check for these. An earlier suggestion nobody answered or changed is removed at the next look, its open question with it. Checks a person asked for or touched, habits, hazard and urgent checks stay, and the list names them.
+- **Correcting it.** Work, **Learned**, **Comes on by itself** lists each one with its reason and **Ask about it**; an opened check about a light, habits excepted, has **It comes on by itself**, which removes that check; the page asks first when it is set to Always. Argyle can do both by voice or text. A correction beats the evidence and is kept.
+- **Limits.** One of these lights stuck on is not noticed unless somebody asks for that check. Somebody in the house without a linked phone can make an ordinary light look automatic. A light on a camera that people switch by hand is treated as automatic until it has history.
 
 **v2.499.1276 (2027-01-01, Python and node tests; manager run in Chrome on demo data through a real think with a faked model answer and the real routes; NOT device-verified): suggestions name only real drivers, buttons say what they do, and a dismissed weekly insight stays away.**
 

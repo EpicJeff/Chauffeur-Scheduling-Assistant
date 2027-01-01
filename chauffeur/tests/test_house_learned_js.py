@@ -59,6 +59,66 @@ def run_js(script, payload=None):
 
 
 class HouseLearnedJsTest(unittest.TestCase):
+    def test_automatic_controls(self):
+        out = run_js(r"""
+          out.on = HL.automaticPayload('light.driveway', true, 'driveway-check');
+          out.off = HL.automaticPayload('switch.porch', false);
+          out.labels = [HL.automaticButtonLabel(true), HL.automaticButtonLabel(false)];
+        """)
+        self.assertEqual(out['on'], {'entity_id':'light.driveway','automatic':True,'check_id':'driveway-check'})
+        self.assertEqual(out['off'], {'entity_id':'switch.porch','automatic':False})
+        self.assertEqual(out['labels'], ['Ask about it','Comes on by itself'])
+
+    def test_automatic_page_action(self):
+        with open(TPL_PATH, encoding='utf-8') as fh:
+            template=fh.read()
+        script=template.split('function houseLearnedPage()',1)[1].split('</script>',1)[0]
+        out=run_js(r"""
+          const assert = require('assert');
+          const page = new Function('window', 'function houseLearnedPage()' + input.script + '; return houseLearnedPage();')({HouseLearned:HL});
+          page.base = () => '/fixture/';
+          page.load = async () => { out.loads = (out.loads || 0) + 1; };
+          page.setRowMessage = (id, msg) => { out.row = {id, ...msg}; };
+          globalThis.fetch = async (url, options) => {
+            assert.strictEqual(page.automaticBusy['light.driveway'], true);
+            assert.strictEqual(page.rowBusy['check-1'], true);
+            out.request = {url, method:options.method, body:JSON.parse(options.body)};
+            return {ok:true, status:200, json:async () => ({message:'Saved.'})};
+          };
+          await page.setAutomatic('light.driveway', true, 'check-1');
+          assert.deepEqual(page.automaticBusy, {});
+          assert.deepEqual(page.rowBusy, {});
+          assert.equal(page.automaticMessages['light.driveway'].text, 'Saved.');
+          globalThis.fetch = async () => ({ok:false,status:403,json:async () => ({detail:'Sign in again.',needs:'pin'})});
+          await page.setAutomatic('light.driveway', true, 'check-1');
+          assert.strictEqual(out.row.needsPin, true);
+          assert.equal(out.row.text, 'Sign in again.');
+          globalThis.fetch = async () => { throw new Error('offline'); };
+          await page.setAutomatic('light.driveway', false);
+          out.offline = page.automaticMessages['light.driveway'].text;
+          assert.equal(page.automaticMessages['light.driveway'].kind, 'error');
+          assert.deepEqual(page.automaticBusy, {});
+        """, {'script':script})
+        self.assertEqual(out['request'], {'url':'/fixture/api/house-watch/automatic','method':'PUT',
+            'body':{'entity_id':'light.driveway','automatic':True,'check_id':'check-1'}})
+        self.assertEqual(out['loads'],1)
+        self.assertEqual(out['offline'],'Could not reach the server.')
+
+    def test_always_automatic_removal_confirmation(self):
+        with open(TPL_PATH,encoding='utf-8') as fh: template=fh.read()
+        script=template.split('function houseLearnedPage()',1)[1].split('</script>',1)[0]
+        out=run_js(r"""
+          const page = new Function('window', 'function houseLearnedPage()' + input.script + '; return houseLearnedPage();')({HouseLearned:HL});
+          page.setAutomatic = async (...args) => { out.calls = (out.calls || []).concat([args]); };
+          await page.removeAutomaticCheck({id:'a',light:'light.a',mode:'always'});
+          out.confirm = page.confirmAutomatic.a;
+          out.before = out.calls || [];
+          page.confirmAutomatic.a = false;
+          await page.removeAutomaticCheck({id:'b',light:'light.b',mode:'ask'});
+        """,{'script':script})
+        self.assertTrue(out['confirm']); self.assertEqual(out['before'],[])
+        self.assertEqual(out['calls'],[['light.b',True,'b']])
+
     def test_detector_kinds_and_place_statuses(self):
         out = run_js(r"""
           out.kinds = {

@@ -561,6 +561,22 @@
                                                                 class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 hover:bg-gray-700 disabled:opacity-50">
                                                             Send me a test question
                                                         </button>
+                                                        <template x-if="c.light && !confirmAutomatic[c.id]">
+                                                            <button type="button" data-check-automatic @click="removeAutomaticCheck(c)"
+                                                                    :disabled="!!rowBusy[c.id] || !!automaticBusy[c.light]"
+                                                                    class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 hover:bg-gray-700 disabled:opacity-50">
+                                                                It comes on by itself
+                                                            </button>
+                                                        </template>
+
+                                                        <template x-if="c.light && confirmAutomatic[c.id]">
+                                                            <div class="flex flex-wrap items-center gap-2">
+                                                                <button type="button" data-check-automatic-confirm @click="setAutomatic(c.light, true, c.id)" :disabled="!!rowBusy[c.id] || !!automaticBusy[c.light]"
+                                                                        class="text-xs font-bold px-3 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-500 disabled:opacity-50">Remove this check? It is set to Always.</button>
+                                                                <button type="button" data-check-automatic-cancel @click="confirmAutomatic[c.id] = false" :disabled="!!rowBusy[c.id]"
+                                                                        class="text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-300 hover:bg-gray-700 disabled:opacity-50">Cancel</button>
+                                                            </div>
+                                                        </template>
 
                                                         <div class="sm:ml-auto flex flex-wrap items-center gap-2">
                                                             <template x-if="!confirmForget[c.id]">
@@ -809,6 +825,38 @@
                 </template>
             </section>
         </template>
+        <template x-if="loaded && overview.connected && overview.automatic.length">
+            <section data-learned-automatic class="bg-gray-800/70 border border-gray-700 rounded-2xl px-4 py-4 space-y-3">
+                <h2 class="text-sm font-bold text-gray-100">Comes on by itself</h2>
+                <p class="text-xs text-gray-400">Argyle does not suggest checks about these being left on.</p>
+                <template x-for="a in overview.automatic" :key="a.entity_id">
+                    <article :data-automatic-id="a.entity_id" class="bg-gray-900/70 border border-gray-700 rounded-xl p-3.5 space-y-2.5">
+                        <div class="flex items-start justify-between gap-2">
+                            <div class="min-w-0 space-y-1">
+                                <h3 class="text-sm font-bold text-gray-100" x-text="a.name"></h3>
+                                <p class="text-xs text-gray-400" x-text="a.why"></p>
+                                <template x-if="a.automatic && a.still && a.still.length"><p data-automatic-still class="text-xs text-gray-400" x-text="'Still on your list: ' + a.still.join(', ') + '.'"></p></template>
+                            </div>
+                            <button type="button" data-automatic-toggle @click="setAutomatic(a.entity_id, !a.automatic)"
+                                    :disabled="!!automaticBusy[a.entity_id]"
+                                    class="shrink-0 text-xs font-bold px-3 py-1.5 rounded-lg bg-gray-900 border border-gray-700 text-gray-200 hover:bg-gray-700 disabled:opacity-50"
+                                    x-text="automaticButtonLabel(a.automatic)"></button>
+                        </div>
+                        <template x-if="automaticMessages[a.entity_id]">
+                            <div data-automatic-message role="status" aria-live="polite"
+                                 class="rounded-lg px-3 py-2 text-xs flex items-start justify-between gap-2"
+                                 :class="automaticMessages[a.entity_id].kind === 'error'
+                                     ? 'bg-red-500/10 border border-red-500/30 text-red-200'
+                                     : 'bg-teal-500/10 border border-teal-500/30 text-teal-200'">
+                                <p x-text="automaticMessages[a.entity_id].text"></p>
+                                <button type="button" @click="delete automaticMessages[a.entity_id]" aria-label="Dismiss message"
+                                        class="shrink-0 font-semibold text-gray-300 hover:text-white px-1.5 py-0.5 rounded">Dismiss</button>
+                            </div>
+                        </template>
+                    </article>
+                </template>
+            </section>
+        </template>
     </div>
     </template>
 </div>
@@ -838,9 +886,12 @@ function houseLearnedPage() {
         rowBusy: {},
         rowMessages: {},
         confirmForget: {},
+        confirmAutomatic: {},
         placeDrafts: {},
         placeBusy: {},
         placeMessages: {},
+        automaticBusy: {},
+        automaticMessages: {},
         _pollTimer: null,
         _pollBound: false,
         _awaitedRequestId: null,
@@ -857,6 +908,7 @@ function houseLearnedPage() {
             history_days: null,
             checks: [],
             places: [],
+            automatic: [],
             loose_detectors: [],
         },
 
@@ -952,6 +1004,7 @@ function houseLearnedPage() {
         answerText(h) { return HL.answerLabel(h); },
         placeStatus(st) { return HL.placeStatusLabel(st); },
         detectorKind(k, name) { return HL.detectorKindLabel(k, name); },
+        automaticButtonLabel(value) { return HL.automaticButtonLabel(value); },
         formatTs(ts) { return HL.formatTimestamp(ts); },
         formatRange(at, until) { return HL.formatIsoRange(at, until); },
 
@@ -1065,6 +1118,7 @@ function houseLearnedPage() {
                     ...data,
                     checks: Array.isArray(data.checks) ? data.checks : [],
                     places: Array.isArray(data.places) ? data.places : [],
+                    automatic: Array.isArray(data.automatic) ? data.automatic : [],
                     loose_detectors: Array.isArray(data.loose_detectors) ? data.loose_detectors : [],
                 };
                 if (!this.settingBusy) this.syncSettingsFromOverview(this.overview.settings);
@@ -1126,9 +1180,9 @@ function houseLearnedPage() {
             window.location.href = this.base() + 'app';
         },
 
-        async postJson(path, body) {
+        async postJson(path, body, method = 'POST') {
             const r = await fetch(this.base() + path, {
-                method: 'POST',
+                method,
                 headers: { 'Content-Type': 'application/json' },
                 body: body === undefined ? '{}' : JSON.stringify(body),
             });
@@ -1618,6 +1672,36 @@ function houseLearnedPage() {
                 const b = { ...this.placeBusy };
                 delete b[pid];
                 this.placeBusy = b;
+            }
+        },
+
+        removeAutomaticCheck(c) {
+            if (c.mode === 'always') { this.confirmAutomatic[c.id] = true; return; }
+            return this.setAutomatic(c.light, true, c.id);
+        },
+
+        async setAutomatic(entityId, value, checkId) {
+            if (this.automaticBusy[entityId]) return;
+            this.automaticBusy = { ...this.automaticBusy, [entityId]: true };
+            if (checkId) this.rowBusy = { ...this.rowBusy, [checkId]: true };
+            try {
+                const res = await this.postJson('api/house-watch/automatic', HL.automaticPayload(entityId, value, checkId), 'PUT');
+                if (!res.ok) {
+                    const err = HL.parseError(res.status, res.data, 'Could not save this light.');
+                    this.automaticMessages = { ...this.automaticMessages, [entityId]: { kind: 'error', text: err.detail } };
+                    if (checkId) this.setRowMessage(checkId, { kind: 'error', text: err.detail, needsPin: err.needsPin, sticky: false });
+                    if (err.conflict) await this.load({ silent: true });
+                    return;
+                }
+                this.automaticMessages = { ...this.automaticMessages, [entityId]: { kind: 'ok', text: res.data.message } };
+                if (checkId) delete this.confirmAutomatic[checkId];
+                await this.load({ silent: true });
+            } catch (e) {
+                this.automaticMessages = { ...this.automaticMessages, [entityId]: { kind: 'error', text: 'Could not reach the server.' } };
+                if (checkId) this.setRowMessage(checkId, { kind: 'error', text: 'Could not reach the server.', needsPin: false, sticky: false });
+            } finally {
+                const busy = { ...this.automaticBusy }; delete busy[entityId]; this.automaticBusy = busy;
+                if (checkId) { const rows = { ...this.rowBusy }; delete rows[checkId]; this.rowBusy = rows; }
             }
         },
 

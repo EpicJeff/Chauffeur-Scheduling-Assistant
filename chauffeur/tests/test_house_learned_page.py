@@ -56,6 +56,8 @@ def _base_overview():
         },
         'request': None,
         'history_days': 10,
+        'automatic': [dict(entity_id='light.driveway',name='Driveway camera spotlight',automatic=True,by_person=False,
+                           still=['Porch lamp left on'],why='Came on and went off 14 times while every phone I can see was out.')],
         'checks': [
             {
                 'id': 'chk-new-leak',
@@ -281,6 +283,13 @@ def _install_stub(page, state):
             state['overview']['settings'].update(body)
             return route.fulfill(status=200, content_type='application/json',
                                  body=json.dumps({'settings': state['overview']['settings']}))
+        if path == '/automatic' and method == 'PUT':
+            for a in state['overview']['automatic']:
+                if a['entity_id']==body['entity_id']:
+                    a.update(automatic=body['automatic'],by_person=True,why='You said it comes on by itself.' if body['automatic'] else 'You said to ask about this one.')
+            if body.get('check_id'):
+                state['overview']['checks']=[c for c in state['overview']['checks'] if c['id']!=body['check_id']]
+            return route.fulfill(status=200,content_type='application/json',body=json.dumps({'message':'Saved this light.'}))
         if path == '/start' and method == 'POST':
             state['overview']['started'] = True
             return route.fulfill(status=200, content_type='application/json',
@@ -815,6 +824,70 @@ def run_all():
             check(len(place_posts) == 1 and any(s['entity_id'] == 'binary_sensor.porch_cam_person' for s in place_posts[0]['body']['sources']),
                   f'place POST missing moved detector: {place_posts}')
 
+            # Automatic lights: section after Places, both correction directions,
+            # inline refusal, and the button only inside an opened check row.
+            for width,height in ((390,844),(1440,900)):
+                ov=_base_overview()
+                porch=next(c for c in ov['checks'] if c['id']=='chk-porch')
+                porch['light']='light.driveway'
+                porch['mode']='always' if width==390 else 'ask'
+                state.update(overview=ov,handler=None)
+                page.set_viewport_size({'width':width,'height':height})
+                page.goto(served.url('work?tab=learned'),wait_until='domcontentloaded')
+                section=page.locator('[data-learned-automatic]')
+                section.wait_for(state='visible')
+                check('Came on and went off 14 times while every phone I can see was out.' in section.inner_text(),'away reason missing')
+                check('Argyle does not suggest checks about these being left on.' in section.inner_text(),'section promise wrong')
+                check('Still on your list: Porch lamp left on.' in section.inner_text(),'remaining checks missing')
+                check(page.locator('[data-check-automatic]').count()==0,'closed rows created automatic controls')
+                check(page.evaluate("() => !!(document.querySelector('[data-learned-places]').compareDocumentPosition(document.querySelector('[data-learned-automatic]')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'automatic section is not after Places')
+                toggle=section.locator('[data-automatic-toggle]')
+                check(toggle.inner_text()=='Ask about it','automatic light offers regular correction')
+                def refused_toggle(method,path,body,st):
+                    return (422,{'detail':'Could not save this light.'}) if path=='/automatic' else None
+                state['handler']=refused_toggle
+                toggle.click()
+                section.locator('[data-automatic-message]').wait_for(state='visible')
+                check('Could not save this light.' in section.inner_text(),'section refusal lost')
+                check(toggle.inner_text()=='Ask about it','failed correction changed the toggle')
+                state['handler']=None
+                toggle.click()
+                page.wait_for_function("document.querySelector('[data-automatic-toggle]').innerText === 'Comes on by itself'")
+                check(any(c['method']=='PUT' and c['path']=='/automatic' for c in state['calls']),'correction did not PUT')
+                toggle.click()
+                page.wait_for_function("document.querySelector('[data-automatic-toggle]').innerText === 'Ask about it'")
+                row=page.locator('[data-check-id="chk-porch"]')
+                row.locator('[data-check-toggle]').click()
+                button=row.locator('[data-check-automatic]')
+                button.wait_for(state='visible')
+                check(button.inner_text()=='It comes on by itself','row correction label')
+                def refused(method,path,body,st):
+                    return (422,{'detail':'Could not save this light.'}) if path=='/automatic' else None
+                state['handler']=refused
+                button.click()
+                if porch['mode']=='always':
+                    confirm=row.locator('[data-check-automatic-confirm]')
+                    confirm.wait_for(state='visible')
+                    check(confirm.inner_text()=='Remove this check? It is set to Always.','Always warning missing')
+                    row.locator('[data-check-automatic-cancel]').click()
+                    button.click()
+                    confirm.click()
+                row.locator('[data-row-message]').wait_for(state='visible')
+                check('Could not save this light.' in row.inner_text(),'row refusal lost')
+                state['handler']=None
+                if porch['mode']=='always':
+                    row.locator('[data-check-automatic-confirm]').click()
+                else:
+                    button.click()
+                row.wait_for(state='detached')
+                check(any(c['body'].get('check_id')=='chk-porch' for c in state['calls'] if c['path']=='/automatic'),'row correction omitted check_id')
+                _check_no_overflow(page,width,'automatic lights')
+            # No evidence or correction means no section.
+            state['overview']['automatic']=[]
+            page.goto(served.url('work?tab=learned'),wait_until='domcontentloaded')
+            page.wait_for_selector('[data-learned-places]',state='visible')
+            check(page.locator('[data-learned-automatic]').count()==0,'empty automatic section shown')
+
             # 9. Settings drawer: short keys posted to /api/house-watch/settings.
             state['handler'] = None
             state['calls'].clear()
@@ -846,6 +919,7 @@ def run_all():
                     'source': 'model',
                     'new': i < 5,
                     'for_minutes': 10,
+                    'light': f'light.testerson_{i:03d}',
                     'always_reason': None,
                     'between': None,
                     'watches': [f'Sensor {i:03d} is on'],
@@ -886,6 +960,7 @@ def run_all():
             print(f'  perf 200 checks + 60 places: {elapsed_ms:.1f} ms, stats={dom_stats}')
             check(elapsed_ms < 1000.0, f'200 checks took {elapsed_ms:.1f} ms (>= 1000 ms)')
             check(dom_stats['unfoldedDetails'] == 0, 'unfolded details exist in DOM before opening')
+            check(page.locator('[data-check-automatic]').count()==0,'200 closed rows created automatic buttons')
             check(dom_stats['renderedPlaces'] == 0, 'places rendered in DOM while folded')
             # Scroll to bottom cleanly
             scrolled = page.evaluate("""() => {

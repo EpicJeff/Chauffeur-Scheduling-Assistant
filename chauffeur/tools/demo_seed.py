@@ -5100,8 +5100,13 @@ def seed_house_watch(fake=None):
     now = time.time()
     storage.patch_settings(dict(house_watch_enabled=True, house_watch_started=True,
         house_watch_sensitivity='high', house_watch_quiet_start='22:00', house_watch_quiet_end='06:00'))
+    storage.set_app_state('house.finder.automatic', {'light.demo_driveway_spotlight':
+        dict(reason='away',times=14,usual_minutes=3,ts=now,phones_only=True)})
     places = [('garage','Demo garage','presence'),('pool','Demo pool house','motion'),('porch','Demo porch','camera')]
     devices = []
+    devices.append(dict(id='demo-driveway-camera',name='Driveway camera spotlight',area_id='demo-watch-porch',entities=[
+        ('light.demo_driveway_spotlight','off',dict(friendly_name='Driveway camera spotlight')),
+        ('camera.demo_driveway','idle',dict(friendly_name='Driveway camera'))]))
     for key, name, kind in places:
         eid = 'binary_sensor.demo_'+key+'_presence'
         source_kind = 'motion' if kind=='camera' else kind

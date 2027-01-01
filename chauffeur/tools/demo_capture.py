@@ -76,7 +76,7 @@ OPT_IN_SHOTS = (
 OPT_IN_SHOTS += ('argyle-phone-action', 'argyle-home-drives', 'argyle-home-dinner', 'argyle-home-fun', 'argyle-fun-screen', 'argyle-home-project-board')
 OPT_IN_SHOTS += ('argyle-home-offer', 'argyle-home-memory', 'argyle-home-celebration', 'argyle-home-followup', 'argyle-fun-settings')
 OPT_IN_SHOTS += ('argyle-home-mission-ask', 'argyle-home-board-ready')
-OPT_IN_SHOTS += ('house-learned', 'house-habits', 'house-drives', 'argyle-home-house-ask')
+OPT_IN_SHOTS += ('house-learned', 'house-automatic', 'house-habits', 'house-drives', 'argyle-home-house-ask')
 OPT_IN_SHOTS += ('argyle-home-week', 'argyle-home-family-day', 'argyle-home-family-week')
 OPT_IN_SHOTS += ('argyle-ideas-settings',)
 OPT_IN_SHOTS += ('twin-line-corner',)
@@ -307,6 +307,7 @@ SURFACE_LABELS['argyle-phone-action'] = 'Directions from Argyle'
 SURFACE_LABELS['house-habits'] = 'Learned habits to hand over'
 SURFACE_LABELS['house-drives'] = 'A check before an early drive'
 SURFACE_LABELS['house-learned'] = 'Learned house checks with garage details open'
+SURFACE_LABELS['house-automatic'] = 'A spotlight that comes on by itself, with its evidence and correction'
 SURFACE_LABELS['argyle-home-house-ask'] = 'Garage question in the Argyle greeting'
 SURFACE_LABELS['argyle-home-mission-ask'] = 'Plan approval waiting in Argyle home'
 SURFACE_LABELS['argyle-home-board-ready'] = 'Finished board greeting in Argyle home'
@@ -592,6 +593,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
   if (shot === 'house-habits') ready = seen('[data-check-id="demo-habit-quill"]')
   if (shot === 'house-learned') ready = seen('[data-check-id="demo-watch-garage"]')
     && (!final || seen('[data-check-id="demo-watch-garage"] [data-check-details]'));
+  if (shot === 'house-automatic') ready = seen('[data-learned-automatic]');
   if (shot === 'argyle-home-house-ask') ready = seen('#pwa-home .ah-greeting-card-host .ah-house-question')
     && document.querySelector('#pwa-home .ah-greeting-card-host .ah-house-question-text')?.textContent.includes('Demo garage');
   if (shot === 'argyle-home-mission-ask') ready = seen('#pwa-home .ah-greeting-card-host [data-mission-primary]')
@@ -3116,7 +3118,13 @@ def _capture_pages(served, data, token, out, shots):
             goto_surface(desktop, 'house-learned', 'work?tab=learned')
             desktop.locator('[data-check-id="demo-watch-garage"] [data-check-toggle]').click()
             desktop.locator('[data-check-id="demo-watch-garage"] [data-check-details]').wait_for(state='visible')
+            desktop.locator('[data-automatic-id="light.demo_driveway_spotlight"]').wait_for(state='attached')
             save(desktop, 'house-learned')
+        if 'house-automatic' in shots:
+            setup_page(desktop, restrict=False)
+            goto_surface(desktop, 'house-automatic', 'work?tab=learned')
+            desktop.locator('[data-automatic-id="light.demo_driveway_spotlight"]').scroll_into_view_if_needed()
+            save(desktop, 'house-automatic')
         for name in FIRE_SHOTS:
             if name in shots:
                 setup_page(desktop)
@@ -5617,7 +5625,7 @@ def _run_worker(out, shots, now, guard):
         if 'argyle-home-project-board' in shots:
             from tools.demo_seed import seed_argyle_project_card
             data['argyle_project_card'] = seed_argyle_project_card()
-        if any(s in shots for s in ('house-learned', 'house-habits', 'house-drives', 'argyle-home-house-ask')):
+        if any(s in shots for s in ('house-learned', 'house-automatic', 'house-habits', 'house-drives', 'argyle-home-house-ask')):
             from tools.demo_seed import seed_house_watch
             data['house_watch'] = seed_house_watch(fake)
             if any(s in shots for s in ('house-habits', 'house-drives')):

@@ -320,6 +320,16 @@
         return { mode: String(mode) };
     }
 
+    function automaticPayload(entityId, automatic, checkId) {
+        const body = { entity_id: entityId, automatic };
+        if (checkId) body.check_id = checkId;
+        return body;
+    }
+
+    function automaticButtonLabel(automatic) {
+        return automatic ? 'Ask about it' : 'Comes on by itself';
+    }
+
     function clearHoursPayload() {
         return { between: null };
     }
@@ -541,6 +551,8 @@
         habitSummary,
         settingsPayload,
         checkModePayload,
+        automaticPayload,
+        automaticButtonLabel,
         clearHoursPayload,
         checkEditPayload,
         watchForPayload,

@@ -1624,18 +1624,20 @@ HOUSE_WATCH_DESCRIPTION = (
     'Use house for one-off device commands and questions about the state now. Actions: list, watch_for (text), set_mode (check and mode), '
     'forget (check), answer (ask and answer). Check and ask accept an id or title words. '
     'For a habit offer, take over means set_mode always; use its id or device title words as check. '
-    'Choosing always or forget requires the person to have explicitly said so. Parents manage checks; '
+    'Use comes_on_by_itself with check or device and automatic (default true) to correct a light; false means ask about it. '
+    'Choosing always or forget, or comes_on_by_itself with a check that is set to always (it removes that check), requires the person to have explicitly said so. Parents manage checks; '
     'included adults may answer their questions. Never available to missions.')
 HOUSE_WATCH_SCHEMA = {'type': 'object', 'properties': {
-    'action': {'type': 'string', 'enum': ['list','watch_for','set_mode','forget','answer']},
-    **{k: {'type':'string'} for k in ('text','check','ask','mode','answer')}}, 'required':['action']}
+    'action': {'type': 'string', 'enum': ['list','watch_for','set_mode','forget','answer','comes_on_by_itself']},
+    'automatic': {'type':'boolean', 'default':True},
+    **{k: {'type':'string'} for k in ('text','check','ask','mode','answer','device')}}, 'required':['action']}
 
 
 def house_watch(action='list', text='', check='', ask='', mode='', answer='',
                 acting_member=None, voice_context=None, source=None, focus_key=None, spoken=False,
-                proven=False):
+                proven=False, device='', automatic=True):
     from services import control_rules, house_learned as learned
-    args = dict(action=action,text=text,check=check,ask=ask,mode=mode,answer=answer)
+    args = dict(action=action,text=text,check=check,ask=ask,mode=mode,answer=answer,device=device,automatic=automatic)
     if _mission_context.get() is not None:
         return {'status':'refused','message':'House watching never runs from a mission.'}
     who = control_rules.who_from_agent(acting_member,voice_context,source,proven)

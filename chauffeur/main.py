@@ -16448,6 +16448,13 @@ def house_watch_place(request: Request, id: str, body: dict = Body(...)):
     return _house_learned_call(request, learned.edit_place, id, body)
 
 
+@app.put('/api/house-watch/automatic')
+def house_watch_automatic(request: Request, body: dict = Body(...)):
+    from services import house_learned as learned
+    return _house_learned_call(request, learned.set_automatic, body.get('entity_id'),
+                               body.get('automatic'), body.get('check_id'))
+
+
 @app.get('/api/house-watch/asks')
 def house_watch_asks(request: Request):
     from services import house_learned as learned

@@ -117,6 +117,20 @@ Beside the Mind page, for parents, phone and desktop. A Places list shows how Ar
 
 Without Home Assistant the page says it is not connected.
 
+### 8. Lights that come and go by themselves
+
+Added 2027-01-01 from the owner's first list: camera spotlights were listed as left on.
+
+A light that comes on by itself also goes off by itself, so it was never left on. Argyle tells these apart from evidence, never from the name:
+
+- **Built into a camera or motion light:** it belongs to the same device as a camera or person detector, and it is normally on for 30 minutes or less.
+- **Seen while every linked phone was out:** it came on and went off several times with nobody home, judged over the hours that light runs.
+- **On a timer:** it comes on and goes off at set times, more evenly than a person would.
+
+Once recognised, a light stays recognised until the history speaks against it. A quiet week is not evidence against it; 30 days without new evidence ends it.
+
+Argyle does not suggest "left on" checks for these, and removes ones it suggested earlier if nobody has touched them. Checks a person asked for, answered or changed stay, and the list says which ones. The Learned page lists these lights with the reason, and a person can correct it either way. A correction always wins over the evidence.
+
 ## Cost
 
 One or two model calls a night, plus one when a person asks for a new check. No model call in the moment. The live worker does one lookup per state change. Replay reads history once per device, at night, one at a time.

@@ -256,6 +256,42 @@ def forget(who,cid):
     return {'check':{**value,'new':False}, 'message':'This check is retired.'}
 
 
+def _still(entity_id, lights):
+    return [c['title'] for c in storage.get_house_checks() if not c.get('retired') and c.get('mode') != 'off'
+            and entity_id in finder.about_lights(c, lights, include_urgent=True)]
+
+
+def set_automatic(who, entity_id, value, check_id=None):
+    person(who)
+    if type(value) is not bool or not isinstance(entity_id, str) or check_id is not None and not isinstance(check_id,str):
+        raise Refusal('Choose a light or switch and true or false.')
+    rows = house._catalogue()
+    lights = {r['entity_id'] for r in rows if r['domain'] in {'light','switch'}}
+    if entity_id not in lights: raise Refusal('This light or switch is missing.')
+    with storage.db_lock:
+        person(who)
+        named = storage.get_house_check(check_id) if check_id else None
+        if named and named.get('source') == 'habit':
+            raise Refusal('This is a habit. Turn it off or forget it instead.')
+        if value and named and watch.action_in_flight(named):
+            raise Refusal('Argyle is using this device. Try again in a moment.',409)
+        if check_id and (not named or entity_id not in finder.about_lights(named, lights, include_urgent=True)):
+            raise Refusal('This check is not about that light or switch.')
+        if value and named: _proof(named, who)
+        corrections = deepcopy(storage.get_app_state(finder._AUTOMATIC_BY_PERSON, {}))
+        corrections[entity_id] = 'automatic' if value else 'regular'
+        storage.set_app_state(finder._AUTOMATIC_BY_PERSON, corrections)
+        if value:
+            finder.remove_automatic(storage.get_house_checks(), {entity_id})
+            if named and storage.get_house_check(named['id']):
+                watch._end_asks(named['id'])
+                storage.remove_house_check(named['id'])
+    background(watch.reload)
+    still = _still(entity_id, lights)
+    return {'message':('I will not suggest this again. Still on your list: '+', '.join(still)+'.' if still else 'I will not ask about this being left on.') if value else
+            'I will treat this like any other light. New checks can come with the next look.'}
+
+
 def edit_place(who,pid,values):
     person(who)
     if not isinstance(values,dict) or not values or set(values)-{'name','outdoor','sources','signs'}: raise Refusal('Unknown place field.')
@@ -362,16 +398,30 @@ def _state_words(name, condition, attrs):
 def overview(who):
     person(who)
     settings=watch._settings(); connected=ha_api.mode()!='unconfigured'
-    out=dict(connected=connected,settings={k:settings[k] for k in KEYS},started=settings['started'],watcher=watch.health(),finder=finder.status(),request=deepcopy(_request),history_days=None,checks=[],places=[],loose_detectors=[])
+    out=dict(connected=connected,settings={k:settings[k] for k in KEYS},started=settings['started'],watcher=watch.health(),finder=finder.status(),request=deepcopy(_request),history_days=None,checks=[],places=[],loose_detectors=[],automatic=[])
     if not connected: return out
     # An untouched, disabled feature has no device evidence to display, so it asks
     # Home Assistant nothing and reports the connection as last seen.
-    if not settings['enabled'] and not storage.get_house_checks() and not storage.get_house_places():
+    if not settings['enabled'] and not storage.get_house_checks() and not storage.get_house_places() and not storage.get_app_state(finder._AUTOMATIC,{}) and not storage.get_app_state(finder._AUTOMATIC_BY_PERSON,{}):
         if ha_api.states_unreachable(): house._catalogue()
         out['connected']=not ha_api.states_unreachable(); return out
     rows=house._catalogue()
     if ha_api.states_unreachable(): out['connected']=False; return out
     names={r['entity_id']:(r.get('name') if r.get('name') and r['entity_id'] not in r['name'] else r['entity_id'].partition('.')[2].replace('_',' ').capitalize() or 'Device') for r in rows}
+    lights={r['entity_id'] for r in rows if r['domain'] in {'light','switch'}}
+    evidence=storage.get_app_state(finder._AUTOMATIC,{})
+    corrections=storage.get_app_state(finder._AUTOMATIC_BY_PERSON,{})
+    automatic=finder.automatic_set(rows)
+    for eid in (set(evidence)|set(corrections)) & lights:
+        correction=corrections.get(eid); value=evidence.get(eid,{})
+        why=('You said it comes on by itself.' if correction=='automatic' else
+             'You said to ask about this one.' if correction=='regular' else
+             'Came on and went off '+str(value.get('times',0))+' times while every phone I can see was out.' if value.get('reason')=='away' else
+             'Comes on and goes off at set times.' if value.get('reason')=='timer' else
+             ('Built into a camera and goes off by itself.' if value.get('camera',True) else 'Has its own motion detector and goes off by itself.') if value.get('times',0) else
+             'Built into a camera.')
+        out['automatic'].append(dict(entity_id=eid,name=names[eid],automatic=eid in automatic,by_person=correction in ('automatic','regular'),why=why,still=_still(eid,lights)))
+    out['automatic'].sort(key=lambda r:(r['name'].casefold(),r['entity_id']))
     states={r['entity_id']:r.get('state') for r in rows}
     attributes={r['entity_id']:(r.get('_state') or {}).get('attributes',{}) for r in rows}
     places=storage.get_house_places(); place_names={p['id']:p['name'] for p in places}
@@ -415,6 +465,7 @@ def overview(who):
             watches.append(_state_words(name,x,attributes.get(x.get('entity_id'),{})) if kind in ('state','above','below') else 'Nobody is detected in '+place_names.get(x['place_id'],'this place') if kind=='place_empty' else 'Between '+x['start']+' and '+x['end'] if kind=='between' else weekday_words(x['days']) if kind=='weekday' else {'nobody_home':'Every phone I can see is out','somebody_home':'Someone is home','dark':'After dark'}.get(kind,'A condition this page does not know'))
         action=c.get('action')
         entry={k:c.get(k) for k in ('id','title','question','why','importance','importance_by_person','mode','source','new','for_minutes','always_reason','habit','changed_ts')}
+        entry['light']=None if c.get('source')=='habit' else next(iter(finder.about_lights(c,lights)),None)
         entry['habit_offer']=c.get('source')=='habit' and c.get('mode') in ('ask','off') and not c.get('changed_by') and not c.get('edited_by_person') and not c.get('always_by') and not any(a.get('answer') for a in history.get(c['id'],[]))
         entry.update(between=next(({k:x[k] for k in ('start','end')} for x in c['conditions'] if x['type']=='between'),None),watches=watches,action=checks.button(c,names.get(action['entity_id'],'Device')) if action and checks.action_allowed(c,attributes) else None,can_always=checks.can_always(c,attributes), replay=dict(status=replay.get('status','untested'),days=days,asks_count=replay.get('asks_count',len(replay.get('asks',[]))),true_days=replay.get('true_days',0),tested_days=replay.get('tested_days',days),recent=[] if replay.get('drives_assumed') else replay.get('asks',[])[-5:],reason=replay.get('reason'),drives_assumed=bool(replay.get('drives_assumed'))),speaks=silent is None,silent_reason=silent,waiting=c.get('mode')=='always' and watch._blocked(c),always_by=members.get(c.get('always_by')),narrowed='Argyle narrowed this check.' if c.get('narrowed_from') else None,last=[{**{k:a.get(k) for k in ('opened_ts','state','answer','result','auto')},'answered_by':members.get(a.get('answered_by'))} for a in sorted(history.get(c['id'],[]),key=lambda a:a['opened_ts'],reverse=True)[:5]])
         out['checks'].append(entry)
@@ -431,16 +482,36 @@ def tool(who,args):
             if a['state']=='open':
                 c=storage.get_house_check(a['check_id']) or {}
                 open_asks.append(dict(id=a['id'],title=c.get('title','House question'),text=a.get('text')))
-        return {'message':'Your checks are on the Learned page.', 'checks':[{k:c[k] for k in ('id','title','mode','importance','speaks','silent_reason','source','habit','habit_offer','watches')} for c in data['checks']], 'asks':open_asks}
+        return {'message':'Your checks are on the Learned page.', 'checks':[{k:c[k] for k in ('id','title','mode','importance','speaks','silent_reason','source','habit','habit_offer','watches')} for c in data['checks']], 'asks':open_asks, 'automatic':data.get('automatic',[])}
     if action=='watch_for': return launch(who,args.get('text',''))
     ask=action=='answer'; query=args.get('ask' if ask else 'check','')
     rows=[a for a in storage.get_house_asks() if who.member_id in a.get('recipients',[]) and a['state']=='open'] if ask else [c for c in storage.get_house_checks() if not c.get('retired')]
     def title(row): return (storage.get_house_check(row['check_id']) or {}).get('title','') if ask else row['title']
     def words(text): return {v for w in re.findall(r'\w+',text.casefold()) if w not in {'the','about','a','an','this','that'} and (v:=w.rstrip('s'))}
+    if action=='comes_on_by_itself' and args.get('device'):
+        device_query=args['device']
+        devices=[r for r in house._catalogue() if r['domain'] in {'light','switch'}]
+        matches=[r for r in devices if r['entity_id']==device_query] or [r for r in devices if words(device_query) and words(device_query)<=words(r['name'])]
+        if not matches: raise Refusal('No matching light or switch.',404)
+        if len(matches)>1: return {'matches':[dict(id=r['entity_id'],title=r['name']) for r in matches],'message':'Which one?'}
+        device_id=matches[0]['entity_id']
+        if args.get('check'):
+            named=[r for r in rows if r['id']==args['check']] or [r for r in rows if words(args['check']) and words(args['check'])<=words(title(r))]
+            if not named: raise Refusal('No matching question or check.',404)
+            if len(named)>1: return {'matches':[dict(id=r['id'],title=title(r)) for r in named],'message':'Which one?'}
+            return set_automatic(who,device_id,args.get('automatic',True),named[0]['id'])
+        return set_automatic(who,device_id,args.get('automatic',True))
     matches=rows if ask and not query and len(rows)==1 else [r for r in rows if r['id']==query] or [r for r in rows if words(query) and words(query)<=words(title(r))]
     if not matches: raise Refusal('No matching question or check.',404)
     if len(matches)>1: return {'matches':[dict(id=r['id'],title=title(r)) for r in matches],'message':'Which one?'}
     cid=matches[0]['id']
+    if action=='comes_on_by_itself':
+        if matches[0].get('source')=='habit': raise Refusal('This is a habit. Turn it off or forget it instead.')
+        lights={r['entity_id'] for r in house._catalogue() if r['domain'] in {'light','switch'}}
+        entities=finder.about_lights(matches[0],lights,include_urgent=True)
+        if not entities: raise Refusal('This check is not about a light or switch being on.')
+        if len(entities)>1: return {'matches':[dict(id=e,title=e) for e in entities],'message':'Which device? Repeat the check with the device.'}
+        return set_automatic(who,entities[0],args.get('automatic',True),cid)
     if action=='answer': return answer(who,cid,args.get('answer'))
     if action=='set_mode': return edit_check(who,cid,{'mode':args.get('mode')})
     if action=='forget': return forget(who,cid)

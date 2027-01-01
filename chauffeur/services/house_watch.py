@@ -278,6 +278,11 @@ def _busy(c):
         return action['entity_id'] in _device_queues
 
 
+def action_in_flight(c):
+    """Nonblocking queue membership; safe while holding the storage lock."""
+    return (c.get('action') or {}).get('entity_id') in _device_queues
+
+
 def _clear_devices(rows):
     # Snapshot queue ownership before the database lock (never invert locks).
     with _executor_lock:

@@ -383,6 +383,8 @@ def test_realistic_house():
 def test_frequent_and_live():
     with Fake() as f:
         f.answer['checks'] = [proposed('light.pool', conditions=[dict(type='state', entity_id='light.pool', states=['on'])], action=None)]
+        # This one is about replay: a person says the light is an ordinary one.
+        storage.set_app_state(finder._AUTOMATIC_BY_PERSON, {'light.pool': 'regular'})
         f.hist['light.pool'] = [(NOW - dt.timedelta(days=10), 'off')]
         for i in range(9, 0, -1):
             day = (NOW - dt.timedelta(days=i)).replace(hour=12)
