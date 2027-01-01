@@ -18,7 +18,7 @@ function pwaNextThing(rows, now) {
     const candidates = (rows || []).filter(row => {
         const start = new Date(row.start).getTime();
         const end = new Date(row.end).getTime();
-        return !row.allDay && Number.isFinite(start) && Number.isFinite(end) && end >= clock
+        return !row.notGoing && !row.allDay && Number.isFinite(start) && Number.isFinite(end) && end >= clock
             && !['completed', 'done', 'past'].includes(row.state);
     });
     candidates.sort((a, b) => {
@@ -29,6 +29,10 @@ function pwaNextThing(rows, now) {
             || PWA_DAY_KIND_ORDER.indexOf(a.kind) - PWA_DAY_KIND_ORDER.indexOf(b.kind);
     });
     return candidates[0] || null;
+}
+
+function pwaLaunchRideId(data) {
+    return String(data.launch?.event_id || (data.rides || [])[0]?.id);
 }
 
 function pwaRowsFromDom(container) {
@@ -43,7 +47,7 @@ function pwaRowsFromDom(container) {
         } catch (_) { /* A malformed row has no extra hero actions. */ }
         return {kind:d.kind, start:d.start, end:d.end, title:d.title || '', place:d.place || '',
             meta:d.meta || '', state:d.state || '', primary:d.primary || '', secondary:d.secondary || '',
-            actions,
+            actions, notGoing:d.notGoing === '1',
             legId:d.legId || '', eventId:d.eventId || '', late:Number(d.late) || 0, allDay:d.allDay === '1' || d.allDay === 'true'};
     });
 }
@@ -100,7 +104,7 @@ function pwaBriefFacts({rows = [], needs = []}, opts = {}) {
         if (Number(row.late) > 0) unusual.push({kind:'late',
             text:`You're running ${Number(row.late)} min late to ${row.title}.`, rank:1});
     }
-    return {drives:drives.length, rides:rows.filter(row => row.kind === 'ride').length,
+    return {drives:drives.length, rides:rows.filter(row => row.kind === 'ride' && !row.notGoing).length,
         sessions:rows.filter(row => row.kind === 'session').length, firstDrive:drives[0] || null,
         lastEnd:byEnd[0] || null, unusual};
 }
@@ -325,7 +329,7 @@ function pwaNeedsYouInputs(brief = document.querySelector('#myday-content .pwa-b
     const completed = new Set(list(schedule.completed_drives)), now = Date.now();
     const baseId = id => String(id || '').replace(/_(dropoff|pickup)$/, '');
     const events = [...list(schedule.events), ...list(memberDay.rides)];
-    for (const row of pwaRowsFromDom(brief).filter(row => ['drive', 'ride'].includes(row.kind))
+    for (const row of pwaRowsFromDom(brief).filter(row => !row.notGoing && ['drive', 'ride'].includes(row.kind))
         .sort((a, b) => new Date(a.start) - new Date(b.start))) {
         const id = baseId(row.eventId), event = events.find(event => baseId(event.id) === id);
         const items = list(schedule.prep_by_event?.[id]).filter(Boolean);
@@ -683,7 +687,7 @@ function pwaPaintBriefContent(cache, full = false, savedScrollTop, timelineBuilt
         const next = pwaHeroNext(row, clock, clockOpts);
         if (row.kind === 'drive' && row.state === 'active') next.live = true;
         next.meta = row.meta;
-        if (data.launch && row.kind === 'ride' && row.eventId === String((data.rides || [])[0]?.id))
+        if (data.launch && row.kind === 'ride' && row.eventId === pwaLaunchRideId(data))
             next.meta = [next.meta, `Leave by ${formatTime(data.launch.leave_at)}${data.launch.driver ? ' with ' + data.launch.driver.name : ''}`].filter(Boolean).join(' · ');
         const original = Array.from(section.querySelectorAll('.pwa-leg-row')).find(el => el.dataset.legId === row.legId);
         if (row.kind === 'drive' && original) next.leave_label = original.dataset.timeLabel;
@@ -727,7 +731,7 @@ function pwaBriefDaySection(data, routineData, programItems, dateStr) {
     }), rest:''} : {timed:[], rest:''};
     holder.innerHTML = myDayTimelineHtml(data, fromTimeline ? familyPrograms : programItems);
     if (data.launch && mydayOffset === 0) {
-        const ride = Array.from(holder.children).find(el => el.dataset.eventId === String((data.rides || [])[0]?.id));
+        const ride = Array.from(holder.children).find(el => el.dataset.eventId === pwaLaunchRideId(data));
         if (ride) ride.insertAdjacentHTML('beforeend', `<p class="pwa-row-meta">Leave by ${mfEscape(formatTime(data.launch.leave_at))}${data.launch.driver ? ' with ' + mfEscape(data.launch.driver.name) : ''}</p>`);
     }
     items.push(...holder.children);

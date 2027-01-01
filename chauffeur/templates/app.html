@@ -3667,7 +3667,7 @@
                         class="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-gray-800 text-pink-300 border border-gray-700 active:bg-gray-700">📷 Add a moment</button>
                 </div>`;
             return `
-            <div data-kind="ride" data-actions="${mfEscape(JSON.stringify(actions.filter((action, i) => actions.findIndex(a => a.label === action.label) === i)))}" data-start="${mfEscape(pwaLocalIso(r.start))}" data-end="${mfEscape(pwaLocalIso(r.end))}" data-title="${mfEscape(r.title)}" data-place="${mfEscape(r.place || r.location || '')}" data-meta="${mfEscape(r.driver ? r.driver.name + ' is driving you' : '')}" data-state="${new Date(r.end) < new Date() ? 'past' : 'upcoming'}" data-primary="${mfEscape(primary)}" data-leg-id="" data-event-id="${mfEscape(String(r.id))}" class="bg-gray-900 border border-gray-800 rounded-xl p-4">
+            <div data-kind="ride" data-not-going="${(r.not_going || []).length ? 1 : 0}" data-actions="${mfEscape(JSON.stringify(actions.filter((action, i) => actions.findIndex(a => a.label === action.label) === i)))}" data-start="${mfEscape(pwaLocalIso(r.start))}" data-end="${mfEscape(pwaLocalIso(r.end))}" data-title="${mfEscape(r.title)}" data-place="${mfEscape(r.place || r.location || '')}" data-meta="${mfEscape(r.driver ? r.driver.name + ' is driving you' : '')}" data-state="${new Date(r.end) < new Date() ? 'past' : 'upcoming'}" data-primary="${mfEscape(primary)}" data-leg-id="" data-event-id="${mfEscape(String(r.id))}" class="bg-gray-900 border border-gray-800 rounded-xl p-4">
                 <div class="flex items-center justify-between gap-2 mb-1">
                     <span class="text-sm font-bold uppercase tracking-wider text-blue-400">${timeStr}</span>
                     ${r.arrive_by ? `<span class="text-xs font-bold text-amber-300/90">${mfEscape(r.arrive_by.label)}</span>` : ''}
@@ -3707,6 +3707,13 @@
         // Optional events, phase 2: the per-occurrence attend/skip choice.
         // Undecided is a real state that needs no answer — the buttons are an
         // offer, not a demand.
+        function declinedBookingRecord(eventId, personIds) {
+            const baseId = String(eventId).replace(/_(dropoff|pickup)$/, '');
+            return window.DoubleBooking && DoubleBooking.recordsFor(scheduleData, baseId).find(q =>
+                q.state === 'settled' && (q.not_going || []).includes(baseId) &&
+                (personIds || []).map(String).includes(String(q.person_id)));
+        }
+
         function renderOptionalDecisionRow(r) {
             const btn = (label, decision, cls) =>
                 `<button onclick="decideOptional('${String(r.id).replace(/'/g, '&#39;')}', '${decision}')"
@@ -3718,8 +3725,8 @@
                 </div>`;
             }
             if (r.optional_decision === 'skip' && (r.not_going || []).length) {
-                const record = window.DoubleBooking && DoubleBooking.recordsFor(scheduleData, r).find(q => q.state === 'settled');
-                return `<div class="flex items-center gap-2 mt-2 opacity-60"><span class="text-xs text-gray-400">Not going</span>${record && DoubleBooking.canAnswer(currentMemberRole()) ? `<button onclick="undoDoubleBooking('${String(r.id).replace(/'/g, '&#39;')}')" class="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-gray-800 text-gray-300">Undo</button>` : ''}</div>`;
+                const record = declinedBookingRecord(r.id, r.not_going);
+                return `<div class="flex items-center gap-2 mt-2 opacity-60"><span class="text-xs text-gray-400">Not going</span>${record && DoubleBooking.canAnswer(currentMemberRole()) ? `<button onclick="undoDoubleBooking('${String(r.id).replace(/'/g, '&#39;')}', ${mfEscape(JSON.stringify(r.not_going))})" class="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-gray-800 text-gray-300">Undo</button>` : ''}</div>`;
             }
             if (r.optional_decision === 'skip') {
                 return `<div class="flex items-center gap-2 mt-2">
@@ -3740,8 +3747,8 @@
             if (currentView === 'myday') await renderMyDay(true);
         }
 
-        async function undoDoubleBooking(eventId) {
-            const record = DoubleBooking.recordsFor(scheduleData, eventId).find(r => r.state === 'settled');
+        async function undoDoubleBooking(eventId, personIds) {
+            const record = declinedBookingRecord(eventId, personIds);
             if (!record) return;
             try {
                 await DoubleBooking.undoRecord(record, {base:apiBase,

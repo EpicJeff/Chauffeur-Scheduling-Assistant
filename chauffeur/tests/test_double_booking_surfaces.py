@@ -4,7 +4,7 @@ import subprocess
 from unittest import mock
 from copy import deepcopy
 from harness import check
-from test_double_booking import solo_pair, PAX, cache_for, DAY, choice, SAM
+from test_double_booking import solo_pair, PAX, cache_for, DAY, choice, SAM, KIM
 from services import double_booking as db, storage, home_board, watchers, status_protocols, agent_tools_v2 as tools
 from pwa_pure import function_body, pure_source
 from pathlib import Path
@@ -19,7 +19,9 @@ def member_day_cases():
         for split in (False, True):
             events = solo_pair()
             if kind == 'declined':
-                records = db.settle(events, PAX, [choice(SAM, 'soccer', 'piano')])
+                for event in events:
+                    event.calendar_ids = [SAM, KIM]
+                records = list(reversed(db.settle(events, PAX, [choice(SAM, 'soccer', 'piano'), choice(KIM, 'soccer', 'piano')])))
             elif kind == 'optional':
                 events[1].app_config = {'is_optional': True}
                 optional_events.record_decision(events[1], 'skip')
@@ -45,13 +47,47 @@ def member_day_cases():
             storage.optional_decisions_table.truncate()
     return cases
 
+def scenario_attendance_consumers():
+    import main
+    from services import access, bus, leave_by
+    events = solo_pair()
+    records = db.settle(events, PAX, [choice(SAM, 'piano', 'soccer')])
+    cache = cache_for(events, records, {'soccer':'d', 'piano':'d'},
+                      passengers=[p.model_dump() for p in PAX])
+    member = {'id':'test-member', 'role':'child', 'passenger_id':SAM,
+              'school_hours_end':'17:00', 'school_hours_start':'08:00'}
+    with (mock.patch.object(storage, 'get_member', return_value=member),
+          mock.patch.object(storage, 'get_all_passengers', return_value=cache['passengers']),
+          mock.patch.object(access, 'cached_schedule', return_value=cache),
+          mock.patch.object(storage, 'get_member_by_driver_id', return_value={'id':'driver', 'name':'Driver'}),
+          mock.patch.object(leave_by, 'for_run', return_value={'leave_at':events[1].start.isoformat()})):
+        day = main.member_day(member['id'], DAY.date().isoformat())
+        check(day['launch'].get('event_id') == 'piano', 'launch skips first declined ride')
+    with (mock.patch.object(storage, 'get_member', return_value=member),
+          mock.patch.object(storage, 'get_all_passengers', return_value=cache['passengers']),
+          mock.patch.object(access, 'cached_schedule', return_value=cache),
+          mock.patch.object(leave_by, 'for_run', return_value=None),
+          mock.patch.object(bus, 'morning_launch', return_value=None) as launch):
+        main.member_day(member['id'], DAY.date().isoformat())
+        check([r['id'] for r in launch.call_args.args[2]] == ['piano'], 'bus sees attended rides only')
+    with (mock.patch.object(main, 'member_day', return_value=day),
+          mock.patch.object(main, '_notify_member_lanes') as notify):
+        main._send_school_end_push(member, now=DAY.replace(hour=17))
+        check('Piano' in str(notify.call_args), 'school push skips declined first ride')
+        member.update(aftercare_days=[DAY.weekday()], aftercare_until='17:00')
+        with mock.patch.object(main, 'member_day', return_value={**day, 'rides':day['rides'][:1]}):
+            main._send_school_end_push(member, now=DAY.replace(hour=17))
+        check('gets you' not in notify.call_args.args[2], 'aftercare skips declined driver')
+    return day
+
+
 def scenario_member_day_payload():
     for case in member_day_cases():
         ride = next(r for r in case['day']['rides'] if r['id'] == 'piano')
         kind = case['kind']
         check(ride.get('gap_explained') == (kind in ('explained', 'declined')),
               f"{kind}: real member_day carries explanation")
-        check(ride.get('double_booked') == (kind in ('explained', 'declined', 'real')),
+        check(ride.get('double_booked') == (kind in ('explained', 'real')),
               f"{kind}: only visible questions label the ride")
         check(ride.get('not_going') == ([SAM] if kind == 'declined' else []),
               f"{kind}: decline survives whitelist")
@@ -60,6 +96,56 @@ def scenario_member_day_payload():
         if case['split']:
             check(all(l.get('gap_explained') == ride['gap_explained']
                       for l in ride['legs']), f'{kind}: legs carry explanation too')
+
+def scenario_other_rider_and_viewer():
+    import main
+    from services import access, scope
+    events = solo_pair()
+    for e in events:
+        e.calendar_ids = [SAM, KIM]
+    records = db.find(events, PAX)
+    cache = cache_for(events, [r for r in records if r['person_id'] == KIM],
+                      {'soccer':'d'}, ['piano'], passengers=[p.model_dump() for p in PAX])
+    member = {'id':'test-member', 'role':'adult', 'passenger_id':SAM}
+    with (mock.patch.object(storage, 'get_member', return_value=member),
+          mock.patch.object(storage, 'get_all_passengers', return_value=cache['passengers']),
+          mock.patch.object(access, 'cached_schedule', return_value=cache)):
+        day = main.member_day(member['id'], DAY.date().isoformat())
+        check(not any(r['double_booked'] for r in day['rides']), 'another rider open record does not label this member')
+        # Use a genuinely explained gap, including split legs, before redaction.
+        cache['double_bookings'] = records
+        events += [events[1].model_copy(update={'id':'piano_'+leg,
+                   'original_event_id':'piano', 'event_type':leg}) for leg in ('dropoff','pickup')]
+        cache['events'] = [e.model_dump(mode='json') for e in events]
+        unredacted = main.member_day(member['id'], DAY.date().isoformat())
+        check(any(r['gap_explained'] for r in unredacted['rides']), 'fixture has coverage explanation')
+        with (mock.patch.object(main, '_acting_id', return_value=member['id']),
+              mock.patch.object(scope, 'reach', return_value=scope.NONE)):
+            redacted = main.member_day(member['id'], DAY.date().isoformat())
+        check(all(not r['gap_explained'] and all(not l['gap_explained'] for l in r['legs'])
+                  for r in redacted['rides']), 'viewer cannot infer coverage from rides or legs')
+
+
+def scenario_declined_trip_digest():
+    import main
+    from services import access, family_digest
+    events = solo_pair()
+    records = db.settle(events, PAX, [choice(SAM, 'piano', 'soccer')])
+    # A saved answer can coexist with a trip-classified event in a cached day.
+    events[0].event_type = 'background_trip'
+    cache = cache_for(events, records, passengers=[p.model_dump() for p in PAX])
+    member = {'id':'test-member', 'name':'Child', 'role':'child', 'passenger_id':SAM}
+    with (mock.patch.object(storage, 'get_member', return_value=member),
+          mock.patch.object(storage, 'get_all_passengers', return_value=cache['passengers']),
+          mock.patch.object(access, 'cached_schedule', return_value=cache)):
+        day = main.member_day(member['id'], DAY.date().isoformat())
+    check(day['rides'][0]['not_going'], 'trip decline comes from member_day')
+    with (mock.patch.object(main, 'member_day', return_value=day),
+          mock.patch.object(storage, 'get_all_members', return_value=[member]),
+          mock.patch.object(family_digest, 'weather_line', return_value='')):
+        digest = main._build_kid_digests(DAY.date())
+    text = str(digest['kids'][member['id']])
+    check('Soccer' not in text and 'Piano' in text, 'declined trip adds neither line nor away suppression')
 
 def scenario_server_consumers():
     events = solo_pair(); records = db.find(events, PAX)
@@ -88,10 +174,11 @@ def scenario_renderers():
     dash=(ROOT/'templates/dashboard.html').read_text(encoding='utf-8')
     sources='\n'.join(function_body(agenda,n) for n in ['_agRowEsc','_agRowBadgeHtml','_agRowFmtTime','_agRowPassengerDots','agendaEventRow'])
     sources+='\n'+pure_source('pwa_clock.js',['pwaClockSuffix'])+'\n'+pure_source('pwa_myday.js',['pwaNeedsYou'])
-    sources+='\n'+function_body(app,'renderOptionalDecisionRow')+'\n'+function_body(app,'undoDoubleBooking')+'\n'+function_body(app,'refreshAfterDoubleBooking')
-    sources+='\n'+function_body(app,'renderMyDayCard')
+    sources+='\n'+function_body(app,'declinedBookingRecord')+'\n'+function_body(app,'renderOptionalDecisionRow')+'\n'+function_body(app,'undoDoubleBooking')+'\n'+function_body(app,'refreshAfterDoubleBooking')
+    sources+='\n'+function_body(app,'renderMyDayCard')+'\n'+pure_source('pwa_myday.js',['pwaLaunchRideId','pwaRowsFromDom','pwaBriefFacts','pwaNextThing','pwaNeedsYouInputs'])
     child=(ROOT/'static/pwa_child_shell.js').read_text(encoding='utf-8')
     sources+='\n'+function_body(child,'pwaChildRenderDay')
+    sources+='\nconst launchDay='+json.dumps(scenario_attendance_consumers())+';\n'
     sources+='\nconst rideCases='+json.dumps(member_day_cases())+';\n'
     packing=(ROOT/'templates/components/packing_card.html').read_text(encoding='utf-8')
     sources+='\n'+function_body(packing.replace('            pkRowHtml(b) {', 'function pkRowHtml(b) {'), 'pkRowHtml')
@@ -101,6 +188,9 @@ def scenario_renderers():
     script = r"""
 const assert=require('assert'); global.window=global; global.location={search:''}; require(process.argv[2]);
 const fs=require('fs');
+assert.equal(pwaLaunchRideId(launchDay),'piano','leave-by belongs on attended card');
+assert.notEqual(pwaLaunchRideId(launchDay),String(launchDay.rides[0].id),'first declined card gets no leave-by');
+assert.equal(pwaLaunchRideId({...launchDay,launch:{kind:'bus'}}),String(launchDay.rides[0].id),'bus fallback unchanged');
 const data=require(process.argv[3])[0].data;
 const covered={driverName:'Dana',doubleBooked:true,gapExplained:false};
 assert(_agRowBadgeHtml(covered).includes('Dana')); assert(_agRowBadgeHtml(covered).includes('Double-booked'));
@@ -128,6 +218,16 @@ for (const c of rideCases) {
   const ride=c.day.rides.find(r=>r.id==='piano');
   for (role of ['parent','adult','child']) {
     const html=renderMyDayCard(ride);
+    const attrs=Object.fromEntries([...html.matchAll(/data-([a-z-]+)="([^"]*)"/g)].map(m=>[m[1].replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),m[2]]));
+    const dom={querySelectorAll:()=>[{dataset:attrs}]};
+    const rows=pwaRowsFromDom(dom);
+    assert.equal(rows[0].notGoing,c.kind==='declined','decline flag survives DOM');
+    assert.equal(pwaBriefFacts({rows}).rides,c.kind==='declined'?0:1,'attended ride count');
+    if(c.kind==='declined') {
+      assert.equal(pwaNextThing(rows,new Date(ride.start)),null,'declined ride is not next');
+      scheduleData.prep_by_event={[ride.id]:['Kit']};
+      assert.equal(pwaNeedsYouInputs(dom).packing.length,0,'declined ride needs no packing');
+    }
     if (c.kind==='explained') {
       assert(html.includes('Double-booked'), 'My Day explained gap');
       assert(!html.includes('Needs driver') && !html.includes('Needs a driver'), 'no explained red alarm');
@@ -156,7 +256,7 @@ for (const c of rideCases) {
   assert(!childHtml.includes('undoDoubleBooking') && !childHtml.includes('decideOptional'), 'child has no answer buttons');
 }
 role='parent'; scheduleData=rideCases.find(c=>c.kind==='declined').schedule;
-const undoId='piano', undoKey=scheduleData.double_bookings[0].key;
+const undoId='piano', undoKey=scheduleData.double_bookings.find(r=>r.person_id==='1').key;
 let url,refreshed=0; let currentView='myday'; const painted=[]; const fetchSchedule=async()=>{refreshed++}, renderMyDay=async force=>{painted.push([refreshed,force])};
 global.fetch=async (u,o)=>{url=u;assert.equal(o.headers['X-Member-Token'],'token');return {ok:true,json:async()=>({record:{}})}};
 const elements={}; document.getElementById=id=>(elements[id]||={innerHTML:'',classList:{remove(){},add(){}}});
@@ -181,7 +281,7 @@ assert(!elements['diagnostics-list'].innerHTML.includes('needs a driver'));
 currentData.diagnostics.gap.d={type:'passenger_conflict',action:'prompt_drop_passenger',conflicting_passenger_id:'p',conflicting_passenger_name:'Sam'};
 DIAGNOSTICS
 assert(elements['diagnostics-list'].innerHTML.includes('Drop Sam'));
-(async()=>{await undoDoubleBooking(undoId);assert(url.endsWith('/'+undoKey+'/undo'));assert.equal(refreshed,1);
+(async()=>{await undoDoubleBooking(undoId, rideCases.find(c=>c.kind==='declined').day.rides.find(r=>r.id===undoId).not_going);assert(url.endsWith('/'+undoKey+'/undo'));assert.equal(refreshed,1);
  assert.deepEqual(painted,[[1,true]],'My Day rereads the day after an undo, not its cached cards');
  currentView='family';await refreshAfterDoubleBooking();assert.equal(painted.length,1,'another page is not repainted');console.log('surface renderers passed')})().catch(e=>{console.error(e);process.exit(1)});
 """.replace('DIAGNOSTICS','{'+diagnostic+'}').replace('WALL_PANEL','{'+wall_panel+'}')
@@ -190,6 +290,9 @@ assert(elements['diagnostics-list'].innerHTML.includes('Drop Sam'));
     print(result.stdout)
 
 if __name__ == '__main__':
+    scenario_attendance_consumers(); print('ok attendance consumers')
+    scenario_other_rider_and_viewer(); print('ok rider and viewer')
+    scenario_declined_trip_digest(); print('ok declined trip digest')
     scenario_member_day_payload(); print('ok member day payload')
     scenario_server_consumers(); print('ok server consumers')
     scenario_renderers(); print('ok renderers')

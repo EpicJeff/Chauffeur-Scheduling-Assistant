@@ -18534,7 +18534,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
             and original_id in (r.get('not_going') or []) for r in records) else []
         return {'not_going': not_going,
                 'gap_explained': _double_booking.explains_unassigned(ev_id, _booking_view),
-                'double_booked': bool(records)}
+                'double_booked': any(str(r['person_id']) == str(p_id) and r['state'] == 'open' for r in records)}
 
     assignments = dict(sched.get('assignments', {}))
     assignments.update(sched.get('ghost_assignments', {}))
@@ -18707,9 +18707,10 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     # honest leave-by time: start − travel − driver buffer. No edge (driver
     # mid-chain, ghost suggestion, unknown route) -> no line; the ride card
     # already shows its start time.
+    attended_rides = [r for r in rides if not r.get('not_going')]
     launch = None
-    if rides:
-        first = rides[0]
+    if attended_rides:
+        first = attended_rides[0]
         candidates = [str(first.get('id'))]
         if first.get('legs'):
             candidates.append(f"{first.get('id')}_dropoff")
@@ -18735,7 +18736,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
                                          from_home_only=True, live=True)
             if not found:
                 continue
-            launch = {**found, 'title': first.get('title'),
+            launch = {**found, 'title': first.get('title'), 'event_id': first['id'],
                       'driver': _driver_member(d_id)}
             break
 
@@ -18745,7 +18746,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     # Skipped whenever a morning car ride covers the school run.
     if launch is None and member.get('role') == 'child':
         from services import bus
-        launch = bus.morning_launch(member, date_str, rides)
+        launch = bus.morning_launch(member, date_str, attended_rides)
 
     # K4a: the kid's school/deadline list — open tasks due within 7 days of
     # the viewed date. Empty for members with no tasks (adults).
@@ -18815,8 +18816,8 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     if viewer:
         if _scope.reach(viewer, 'schedule.assignment') == _scope.NONE:
             payload['rides'] = [
-                {**r, 'driver': None, 'car': None,
-                 'legs': [{**l, 'driver': None, 'car': None}
+                {**r, 'driver': None, 'car': None, 'gap_explained': False,
+                 'legs': [{**l, 'driver': None, 'car': None, 'gap_explained': False}
                           for l in (r.get('legs') or [])]}
                 for r in payload['rides']]
         if _scope.reach(viewer, 'schedule.logistics') == _scope.NONE:
@@ -21545,6 +21546,8 @@ def _send_school_end_push(member, now=None):
         # Name the pickup driver when a ride sits near the aftercare end.
         who = None
         for r in day.get('rides', []):
+            if r.get('not_going'):
+                continue
             try:
                 start = _dt.datetime.fromisoformat(r['start']).replace(tzinfo=None)
             except (ValueError, TypeError, KeyError):
@@ -21558,6 +21561,8 @@ def _send_school_end_push(member, now=None):
         return True
     horizon = end_dt + _dt.timedelta(hours=3)
     for r in day.get('rides', []):
+        if r.get('not_going'):
+            continue
         try:
             start = _dt.datetime.fromisoformat(r['start']).replace(tzinfo=None)
         except (ValueError, TypeError):
@@ -21659,7 +21664,7 @@ def _build_kid_digests(target_date=None, routine_bus=True, include_study=False):
         # says "5:00 PM – Academy".
         away = []
         for r in rides:
-            if r.get('event_type') != 'background_trip':
+            if r.get('event_type') != 'background_trip' or r.get('not_going'):
                 continue
             lines.append(_kid_trip_line(r, target))
             # Suppression takes the span exact or not: a clipped one covers
