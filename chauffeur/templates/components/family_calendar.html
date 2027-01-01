@@ -2087,16 +2087,15 @@ async function buildCalendarEvents(startStr, endStr, opts = {}) {
                         }
                         
                         if (window.DoubleBooking) eventsMap.forEach((item, id) => {
-                            const source = (data.events || []).find(e => e.id === id)
-                                || (data.events || []).find(e => (e.original_event_id || e.id.replace(/_(dropoff|pickup)$/, '').split('_unrolled_')[0]) === id);
-                            if (!source) return;
+                            const members = (data.events || []).filter(e => DoubleBooking.mergedTileId(e) === id);
+                            if (!members.length) return;
+                            const attendance = DoubleBooking.tileAttendance(members);
                             const props = item.extendedProps;
                             props.doubleBookingData = {double_bookings:data.double_bookings || [], events:data.events || [], members:data.members || [], passengers:data.passengers || []};
-                            props.notGoingNames = DoubleBooking.notGoing(source, data);
-                            props.nobodyGoing = source.optional_decision === 'skip' && (source.not_going || []).length > 0;
+                            props.notGoingNames = DoubleBooking.notGoing(attendance, data);
+                            props.nobodyGoing = attendance.nobodyGoing;
                             props.doubleBooked = DoubleBooking.recordsFor(data, id).some(r => r.state === 'open');
-                            const gaps = (data.events || []).filter(e => true_unassigned.includes(e.id)
-                                && (e.id === id || (e.original_event_id || e.id.replace(/_(dropoff|pickup)$/, '').split('_unrolled_')[0]) === id));
+                            const gaps = members.filter(e => true_unassigned.includes(e.id));
                             props.gapExplained = gaps.length > 0 && gaps.every(e => DoubleBooking.explainsUnassigned(e, data));
                             if (props.nobodyGoing) { props.isUnassigned = false; props.isConflict = false; props.driverName = null; }
                         });

@@ -181,6 +181,7 @@ function pwaNeedsYou(inputs, now, opts = {}) {
             const start = pwaNeedDate(event.start);
             if (!start || start < clock || start > horizon || event.canceled || event.cancelled
                 || ['canceled', 'cancelled'].includes(event.status)) continue;
+            // Two legs are one need. Per-person copies leave at different times, so each keeps its own.
             const base = String(event.id).replace(/_(dropoff|pickup)$/, '');
             if (seen.has(base)) continue;
             seen.add(base);

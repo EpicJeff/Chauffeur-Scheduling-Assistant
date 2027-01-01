@@ -421,9 +421,34 @@ def settle_double_booking(person: str, event_name: str, target_date: str = 'toda
     from services import double_booking, storage
     if acting_member and acting_member.get('role') not in ('parent', 'adult'):
         return {'status': 'error', 'message': 'Only a parent or adult can answer.'}
-    ev, err = _find_event_fuzzy(event_name, target_date or 'today')
-    if err:
-        return {'status': 'error', 'message': err}
+    # This answer is scoped to the requested household day, including late
+    # events serialized under the following UTC date. Other fuzzy tools keep
+    # their existing date bucketing.
+    import re
+    from dateutil.parser import parse
+    requested = re.sub(r'(?i)\b(this|next|last|on|the|upcoming)\b\s+', '', target_date or 'today').strip()
+    low = requested.lower()
+    now = datetime.datetime.now()
+    try:
+        if low in ('today', 'tonight', 'evening', 'now'):
+            day = now.date().isoformat()
+        elif low in ('tomorrow', 'tomorrow night', 'tomorrow evening', 'tomorrow morning'):
+            day = (now + datetime.timedelta(days=1)).date().isoformat()
+        else:
+            day = parse(requested, default=now).date().isoformat()
+    except (ValueError, TypeError, OverflowError):
+        return {'status': 'error', 'message': 'Could not understand the requested day.'}
+    sched = access.cached_schedule(_calendar_viewer.get()) or {}
+    events = []
+    for event in sched.get('events', []):
+        try:
+            if double_booking.local_day(event.get('start')) == day:
+                events.append(event)
+        except (ValueError, TypeError):
+            continue
+    ev = _fuzzy_pick_event(events, event_name)
+    if not ev:
+        return {'status': 'error', 'message': f"Could not find any event containing '{event_name}' on {day}."}
     member = _find_member_fuzzy(person)
     pid = (member or {}).get('passenger_id')
     if not pid:
@@ -435,10 +460,10 @@ def settle_double_booking(person: str, event_name: str, target_date: str = 'toda
     def match(r):
         return double_booking.record_event_id(ev, r) or next(
             (o['event_id'] for o in r['options'] if o['event_id'].split('_unrolled_')[0] == root), None)
-    records = (access.cached_schedule(_calendar_viewer.get()) or {}).get('double_bookings', [])
+    records = sched.get('double_bookings', [])
     records = sorted(records, key=lambda r: r['state'] != ('settled' if undo else 'open'))
     record = next((r for r in records if str(r['person_id']) == str(pid)
-                   and match(r)), None)
+                   and r.get('date') == day and match(r)), None)
     if not record:
         return {'status': 'error', 'message': double_booking.STALE_MESSAGE}
     return (double_booking.undo(record['key']) if undo else

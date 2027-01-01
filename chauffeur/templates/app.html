@@ -3709,8 +3709,11 @@
         // offer, not a demand.
         function declinedBookingRecord(eventId, personIds) {
             const baseId = String(eventId).replace(/_(dropoff|pickup)$/, '');
-            return window.DoubleBooking && DoubleBooking.recordsFor(scheduleData, baseId).find(q =>
-                q.state === 'settled' && (q.not_going || []).includes(baseId) &&
+            const event = (scheduleData.events || []).find(e => e.id === eventId)
+                || (scheduleData.events || []).find(e => e.id === baseId) || {id:eventId};
+            return window.DoubleBooking && DoubleBooking.recordsFor(scheduleData, event).find(q =>
+                q.state === 'settled' && (q.not_going || []).some(id => id === DoubleBooking.recordEventId(event, q)
+                    || DoubleBooking.mergedTileId(id) === String(event.id)) &&
                 (personIds || []).map(String).includes(String(q.person_id)));
         }
 
@@ -10663,7 +10666,7 @@
                 if (!card) {
                     card = {
                         id: baseId, title, isTrip,
-                        not_going: ev.not_going || [], optional_decision: ev.optional_decision,
+                        members: [], not_going: [], optional_decision: null,
                         start: ev.start, end: ev.end,
                         allDay: !!ev.all_day || isTrip,
                         location: ev.location,
@@ -10674,6 +10677,7 @@
                         driverIds: new Set(),
                         carIds: new Set(),
                         legs: [],
+                        eventIds: [],
                         isUnassigned: false,
                         isConflict: false,
                         conflictReason: null,
@@ -10688,6 +10692,9 @@
                         if (!card.calendarIds.includes(c)) card.calendarIds.push(c);
                     });
                 }
+                card.eventIds.push(ev.id);
+                card.members.push(ev);
+                if (window.DoubleBooking) Object.assign(card, DoubleBooking.tileAttendance(card.members));
                 const assigned = (assignments && assignments[ev.id]) || (ghost_assignments && ghost_assignments[ev.id]);
                 if (assigned) card.driverIds.add(assigned);
                 const carId = (scheduleData.car_assignments || {})[ev.id];
@@ -10794,7 +10801,7 @@
 
         function familyGapExplained(card) {
             const gaps = (scheduleData.true_unassigned || []).filter(id =>
-                id === card.id || (card.legs || []).some(l => l.id === id));
+                (card.eventIds || []).includes(id) || DoubleBooking.mergedTileId(id) === card.id);
             return !!card.isUnassigned && gaps.length > 0 && gaps.every(id => {
                     const ev = (scheduleData.events || []).find(e => e.id === id);
                     return !!ev && DoubleBooking.explainsUnassigned(ev, scheduleData);

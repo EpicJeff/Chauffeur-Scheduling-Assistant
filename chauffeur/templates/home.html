@@ -2688,6 +2688,7 @@
                             extendedProps: {
                                 rawColor: color,
                                 doubleBookingData: s,
+                                gapExplained: !!window.DoubleBooking && DoubleBooking.explainsUnassigned(ev, s),
                                 onDoubleBookingChange: () => this.load(),
                                 notGoingNames: window.DoubleBooking ? DoubleBooking.notGoing(ev, s) : [],
                                 nobodyGoing: ev.optional_decision === 'skip' && (ev.not_going || []).length > 0,

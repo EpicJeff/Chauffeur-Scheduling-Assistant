@@ -18523,7 +18523,18 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         sched.get('double_bookings', []), sched.get('events', []))
     _booking_view = {**sched, 'double_bookings': _booking_records}
 
+    # An event with per-person times stays in the payload beside its copies.
+    # The member's own copy is the one a question is about, so the unsplit
+    # original repeats that copy's answer instead of reading as attended.
+    _own_copy = {}
+    for _e in sched.get('events', []):
+        _eid = str(_e.get('id', ''))
+        if '_unrolled_' in _eid and p_id and str(p_id) in {
+                *map(str, _e.get('calendar_ids') or []), *map(str, _e.get('not_going') or [])}:
+            _own_copy.setdefault((_eid.split('_unrolled_')[0], str(_e.get('start', ''))[:10]), _e)
+
     def _booking_state(ev, ev_id):
+        ev = _own_copy.get((str(ev_id), str(ev.get('start', ''))[:10]), ev)
         records = [r for r in _booking_records
                    if _double_booking.record_event_id(ev, r) is not None]
         # This is the member's passenger lens: somebody else declining a

@@ -4,6 +4,8 @@ window.DoubleBooking = (() => {
     c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
   const leg = id => String(id || '').replace(/_(dropoff|pickup)$/, '');
   const root = id => leg(id).split('_unrolled_')[0];
+  // Tile membership is separate from the occurrence that owns a record.
+  const mergedTileId = event => root(typeof event === 'object' ? event.id : event);
   function recordEventId(event, record) {
     const ids = (record.options || []).map(o => o.event_id), own = leg(event.id);
     if (ids.includes(own)) return own;
@@ -15,11 +17,12 @@ window.DoubleBooking = (() => {
       : (data.events || []).find(e => e.id === eventId);
     const id = event ? event.id : eventId;
     const records = data.double_bookings || [];
-    // An exact occurrence wins before falling back to an unrolled parent.
-    const exact = records.filter(r => (r.options || []).some(o => leg(o.event_id) === leg(id)));
-    if (exact.length) return exact;
-    const inherited = event ? records.filter(r => recordEventId(event, r) !== null) : [];
-    if (inherited.length) return inherited;
+    // Resolve own occurrence then original separately for each record.
+    // A string-only leg can still refer to a record on its unsplit parent.
+    const occurrence = event || {id, original_event_id: root(id)};
+    const matched = records.filter(r => recordEventId(occurrence, r) !== null);
+    if (matched.length) return matched;
+    if (leg(id) !== root(id)) return [];
     return records.filter(r => (r.options || []).some(o => root(o.event_id) === root(id)));
   }
   function panelHtml(record, {canAnswer = false} = {}) {
@@ -92,6 +95,15 @@ window.DoubleBooking = (() => {
     return (ev.not_going || []).map(id => ((data || {}).passengers || []).find(p => String(p.id) === String(id)))
       .filter(Boolean).map(p => p.name);
   }
+  // One tile for several per-person copies is off only when every copy is off.
+  // The unsplit original stays in the payload beside its copies and says nothing.
+  function tileAttendance(events) {
+    const copies = events.filter(e => String(e.id).includes('_unrolled_'));
+    const own = copies.length ? copies : events;
+    const not_going = [...new Set(own.flatMap(e => e.not_going || []))];
+    const nobodyGoing = not_going.length > 0 && own.every(e => e.optional_decision === 'skip');
+    return {not_going, nobodyGoing, optional_decision: nobodyGoing ? 'skip' : null};
+  }
   function explainsUnassigned(ev, data) {
     const covered = new Set();
     for (const field of ['assignments', 'ghost_assignments', 'assist_assignments']) {
@@ -134,5 +146,5 @@ window.DoubleBooking = (() => {
     const id = window.chfPersonId && window.chfPersonId();
     return ((data || {}).members || []).find(m => m.id === id)?.role;
   }
-  return {escape:esc, recordsFor, panelHtml, bind, notGoing, canAnswer, pageRole, explainsUnassigned, undoRecord};
+  return {escape:esc, recordEventId, mergedTileId, recordsFor, panelHtml, bind, notGoing, tileAttendance, canAnswer, pageRole, explainsUnassigned, undoRecord};
 })();

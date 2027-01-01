@@ -324,11 +324,11 @@ def scenario_split_argyle_and_unassigned():
     events = solo_pair()
     records = db.find(events, PAX)
     leg = events[1].model_copy(update={'id': 'piano_pickup', 'original_event_id': 'piano', 'event_type': 'pickup'})
-    cache = cache_for(events + [leg], records, {'soccer': 'd1'}, ['piano_pickup'])
+    cache = cache_for([leg] + events, records, {'soccer': 'd1'}, ['piano_pickup'])
     storage.set_cached_schedule(cache)
     check(db.explains_unassigned('piano_pickup', cache), 'leg is explained by original question')
-    with mock.patch.object(tools, '_find_event_fuzzy', return_value=(leg.model_dump(mode='json'), None)), mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id': SAM}):
-        result = tools.settle_double_booking('Sam', 'Piano', acting_member={'id': 'parent', 'role': 'parent'})
+    with mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id': SAM}):
+        result = tools.settle_double_booking('Sam', 'Piano', DAY.date().isoformat(), acting_member={'id': 'parent', 'role': 'parent'})
     check(result['status'] == 'success' and result['record']['picked'] == 'piano', str(result))
 
 

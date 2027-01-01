@@ -67,11 +67,12 @@ def open_copies():
     check(not blocks['piano_unrolled_1']['double_booked'] and blocks['piano_unrolled_1']['needs_driver'], "another rider's copy keeps its alarm")
     check(sorted((e['double_booked'], e['needs_driver']) for e in rows) == [(False, True), (True, False)], 'the wall labels one copy and alarms for the other')
     for found in (events[1], sibling):
-        with (mock.patch.object(tools, '_find_event_fuzzy', return_value=(found.model_dump(mode='json'), None)),
-              mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id':SAM}),
-              mock.patch.object(tools.access, 'cached_schedule', return_value=cache),
+        # The title lookup takes the first match, so order decides which copy it finds.
+        ordered = {**cache, 'events': sorted(cache['events'], key=lambda e: e['id'] != found.id)}
+        with (mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id':SAM}),
+              mock.patch.object(tools.access, 'cached_schedule', return_value=ordered),
               mock.patch.object(db, 'choose', return_value={'status':'success'}) as choose):
-            tools.settle_double_booking('Sam', 'piano', acting_member={'id':'p','role':'parent'})
+            tools.settle_double_booking('Sam', 'piano', DAY.date().isoformat(), acting_member={'id':'p','role':'parent'})
         check(choose.call_args and choose.call_args.args[:2] == (records[0]['key'], 'piano_unrolled_0'), 'chat answers for the named rider, whichever copy the title found')
 
 
