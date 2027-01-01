@@ -1,6 +1,6 @@
 # Double-booked: ask which event, then settle the rest
 
-**Status: sent to the owner for approval.** Code facts here come from reading, not running.
+**Status: approved by the owner 2027-01-01.** Code facts here come from reading, not running.
 
 Hub items covered by this build:
 
