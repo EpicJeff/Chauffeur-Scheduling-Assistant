@@ -25681,7 +25681,8 @@ def hash_events(events_list, assist_map=None):
             _cov = _assist_svc.coverage_for(assist_map, e)
             if _cov:
                 parts.append(f"assist:{eid}:{_cov}")
-        parts.append(f"not_going:{eid}:{sorted(getattr(e, 'not_going', []) or [])}")
+        if getattr(e, 'not_going', None):
+            parts.append(f"not_going:{eid}:{sorted(getattr(e, 'not_going', []) or [])}")
         # Optionality and its per-occurrence decision ride the hash for the
         # same reason: ticking Optional or answering attend/skip changes
         # nothing about the EVENT, only about how it should be solved.
@@ -26752,8 +26753,11 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
     import datetime as _db_datetime
     storage.prune_double_booking_choices(_db_datetime.date.today().isoformat())
     double_bookings = _double_booking.settle(
-        events, passengers, storage.get_double_booking_choices(), rules=rules)
-    conflict_drops = {e.id: e.not_going for e in events if e.not_going}
+        events, passengers, storage.get_double_booking_choices())
+    conflict_drops = {}
+    for record in double_bookings:
+        for eid in record['assumed']:
+            conflict_drops.setdefault(eid, []).append(record['person_id'])
     # Driver calendars were built before passenger decisions. The parent who
     # chose another event must no longer be treated as attending this one.
     dropped_occurrences = {}
@@ -26764,7 +26768,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
         pid = driver_passenger_map.get(str(did))
         personal[:] = [e for e in personal if not (
             pid and any(pid in dropped_occurrences.get((gid, e.start.date()), set())
-                        for gid in _double_booking.own_ids(e))) and e.optional_decision != 'skip']
+                        for gid in _double_booking.own_ids(e)))]
         driver_events_ids[did] = [e.id for e in personal]
     for _ev_id, _pids in conflict_drops.items():
         logger.info(f"Double-booking resolved: dropped passenger(s) {_pids} from {_ev_id}")

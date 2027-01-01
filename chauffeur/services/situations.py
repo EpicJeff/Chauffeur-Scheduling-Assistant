@@ -910,6 +910,9 @@ def act(kind: str, sid: str, verb: str, option_id: str = None, payload: dict = N
         return _refused("That one is not yours to handle.")
     opts = options_for(kind, row)
     if _is_done(kind, row) and not needs_attention(kind, row, opts):
+        if kind == 'finding' and row.get('kind') == 'double_booked':
+            from services.double_booking import STALE_MESSAGE
+            return _refused(STALE_MESSAGE)
         return _refused("That one is already settled.")
     opt = next((o for o in opts if o['id'] == (option_id or verb) and o['verb'] == verb), None)
     if not opt:
@@ -1020,7 +1023,6 @@ def _run(kind, sid, verb, p, actor, row, viewer=None) -> dict:
         from services import double_booking, findings
         res = double_booking.choose(p['key'], p['event_id'], actor.get('id'))
         if res.get('status') == 'success':
-            findings.resolve(sid, 'tap', member_id=actor.get('id'))
             res['schedule_dirty'] = True
         return res
     if verb == 'assign':

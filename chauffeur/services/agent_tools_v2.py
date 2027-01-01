@@ -429,13 +429,15 @@ def settle_double_booking(person: str, event_name: str, target_date: str = 'toda
     if not pid:
         pax, _ = _match_person(person, storage.get_all_passengers())
         pid = (pax or {}).get('id')
+    event_id = ev.get('original_event_id') or ev['id']
     records = (storage.get_cached_schedule() or {}).get('double_bookings', [])
+    records = sorted(records, key=lambda r: r['state'] != ('settled' if undo else 'open'))
     record = next((r for r in records if str(r['person_id']) == str(pid)
-                   and any(o['event_id'] == ev['id'] for o in r['options'])), None)
+                   and any(o['event_id'] == event_id for o in r['options'])), None)
     if not record:
-        return {'status': 'error', 'message': 'No matching double-booking.'}
+        return {'status': 'error', 'message': double_booking.STALE_MESSAGE}
     return (double_booking.undo(record['key']) if undo else
-            double_booking.choose(record['key'], ev['id'], (acting_member or {}).get('id')))
+            double_booking.choose(record['key'], event_id, (acting_member or {}).get('id')))
 
 
 def decide_optional_event(event_name: str, target_date: str, decision: str,

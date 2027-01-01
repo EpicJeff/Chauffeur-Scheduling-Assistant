@@ -2793,6 +2793,67 @@ def complete_kid_task(task_id: str, done: bool = True) -> Optional[dict]:
 # family chose THAT DAY, a config is what the event IS — and a programmatic
 # decision write must never clobber the series config's passengers/attendance.
 
+# Per-occurrence double-booking answers. Never event/series configuration.
+def get_double_booking_choices():
+    with db_lock:
+        return [dict(r) for r in double_booking_choices_table.all()]
+
+
+def replace_double_booking_choices(person_id, occurrences, rows):
+    occurrences = set(tuple(x) for x in occurrences)
+    with db_lock:
+        deletion.check()
+        double_booking_choices_table.remove(lambda r:
+            r.get('person_id') == person_id and any(
+                (r.get(side + '_google_id'), r.get(side + '_date')) in occurrences
+                for side in ('picked', 'dropped')))
+        if rows:
+            deletion.check()
+            double_booking_choices_table.insert_multiple(rows)
+
+
+def delete_double_booking_choices(person_id, occurrences):
+    replace_double_booking_choices(person_id, occurrences, [])
+
+
+def prune_double_booking_choices(before_date):
+    with db_lock:
+        deletion.check()
+        double_booking_choices_table.remove(lambda r:
+            r.get('picked_date', '') < before_date and r.get('dropped_date', '') < before_date)
+
+
+def update_double_booking_cached_record(record, remaining=()):
+    """Publish the answer on cached day/range views before the solve finishes."""
+    with db_lock:
+        for table in (daily_schedules_table, custom_schedules_table):
+            for row in table.all():
+                schedule = row.get('schedule') or {}
+                records = schedule.get('double_bookings') or []
+                if any(r['key'] == record['key'] for r in records):
+                    schedule['double_bookings'] = [dict(record) if r['key'] == record['key'] else r for r in records
+                        if r['key'] == record['key'] or not (
+                            r['person_id'] == record['person_id'] and
+                            {o['event_id'] for o in r['options']} <
+                            {o['event_id'] for o in record['options']})] + list(remaining)
+                    deletion.check()
+                    table.update({'schedule': schedule}, doc_ids=[row.doc_id])
+
+
+def get_double_booking_context(key):
+    """A question can also be on a cached range outside the routine horizon."""
+    with db_lock:
+        schedules = [get_cached_schedule()]
+        for table in (custom_schedules_table, daily_schedules_table):
+            schedules.extend(row.get('schedule') or {} for row in table.all())
+        record = next((r for schedule in schedules for r in schedule.get('double_bookings', [])
+                       if r['key'] == key), None)
+        events = {}
+        for schedule in reversed(schedules):
+            events.update((e['id'], e) for e in schedule.get('events', []))
+        return record, events
+
+
 def get_optional_decisions() -> List[dict]:
     with db_lock:
         return [dict(r) for r in optional_decisions_table.all()]
@@ -9369,60 +9430,3 @@ def get_music_recent(member_id: str, limit: int = 12) -> list:
 # Runs last: the seed reads settings and dishes, both defined above. One-shot
 # and stamped, so a family's edits to their own vocabulary are never undone.
 ensure_dish_categories()
-
-
-# Per-occurrence double-booking answers. Never event/series configuration.
-def get_double_booking_choices():
-    with db_lock:
-        return [dict(r) for r in double_booking_choices_table.all()]
-
-
-def replace_double_booking_choices(person_id, occurrences, rows):
-    occurrences = set(tuple(x) for x in occurrences)
-    with db_lock:
-        deletion.check()
-        double_booking_choices_table.remove(lambda r:
-            r.get('person_id') == person_id and any(
-                (r.get(side + '_google_id'), r.get(side + '_date')) in occurrences
-                for side in ('picked', 'dropped')))
-        if rows:
-            deletion.check()
-            double_booking_choices_table.insert_multiple(rows)
-
-
-def delete_double_booking_choices(person_id, occurrences):
-    replace_double_booking_choices(person_id, occurrences, [])
-
-
-def prune_double_booking_choices(before_date):
-    with db_lock:
-        deletion.check()
-        double_booking_choices_table.remove(lambda r:
-            r.get('picked_date', '') < before_date and r.get('dropped_date', '') < before_date)
-
-
-def update_double_booking_cached_record(record):
-    """Publish the answer on cached day/range views before the solve finishes."""
-    with db_lock:
-        for table in (daily_schedules_table, custom_schedules_table):
-            for row in table.all():
-                schedule = row.get('schedule') or {}
-                records = schedule.get('double_bookings') or []
-                if any(r['key'] == record['key'] for r in records):
-                    schedule['double_bookings'] = [dict(record) if r['key'] == record['key'] else r for r in records]
-                    deletion.check()
-                    table.update({'schedule': schedule}, doc_ids=[row.doc_id])
-
-
-def get_double_booking_context(key):
-    """A question can also be on a cached range outside the routine horizon."""
-    with db_lock:
-        schedules = [get_cached_schedule()]
-        for table in (custom_schedules_table, daily_schedules_table):
-            schedules.extend(row.get('schedule') or {} for row in table.all())
-        record = next((r for schedule in schedules for r in schedule.get('double_bookings', [])
-                       if r['key'] == key), None)
-        events = {}
-        for schedule in reversed(schedules):
-            events.update((e['id'], e) for e in schedule.get('events', []))
-        return record, events

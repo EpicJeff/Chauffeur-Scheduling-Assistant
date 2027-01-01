@@ -566,7 +566,7 @@ def act_on_proposal(proposal_id: str, act: str, approver_member: Optional[dict])
         record = next((r for r in (storage.get_cached_schedule() or {}).get('double_bookings', [])
                        if r['key'] == key and r['state'] == 'open'), None)
         if not record:
-            return {'status': 'error', 'message': 'This question is stale.'}
+            return {'status': 'error', 'message': double_booking.STALE_MESSAGE}
         if act == 'dismiss':
             double_booking.resolve_finding(key, 'dismiss', approver_member['id'])
         else:
@@ -575,10 +575,9 @@ def act_on_proposal(proposal_id: str, act: str, approver_member: Optional[dict])
             result = double_booking.choose(key, act[len('choose:'):], approver_member['id'])
             if result.get('status') != 'success':
                 return result
-            double_booking.resolve_finding(key, 'tap', approver_member['id'])
         state = 'dismissed' if act == 'dismiss' else 'approved'
         storage.update_action_proposal(proposal_id, {'status': state})
-        return {'status': 'success', 'message': 'Dismissed.' if act == 'dismiss' else 'Answer saved.',
+        return {'status': 'success', 'message': 'Dismissed.' if act == 'dismiss' else result['message'],
                 'schedule_dirty': act != 'dismiss',
                 'card': build_card(proposal_id, a_type, summary, state)}
 

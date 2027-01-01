@@ -179,26 +179,6 @@ def double_booking_candidate(e):
             and bool(str(getattr(e, 'location', '') or '').strip()))
 
 
-def event_tolerance(e, rules, passengers):
-    result = {'arrival': 0, 'departure': 0}
-    for r in rules or []:
-        if r.constraint_type == 'tolerance' and does_event_match_rule(e, r, passengers):
-            for side in result:
-                if getattr(r, 'tolerance_type', 'both') in (side, 'both'):
-                    result[side] = max(result[side], getattr(r, 'tolerance_mins', 0))
-    return result
-
-
-def passenger_overlap_banned(e1, e2, rules, passengers):
-    if e2.start < e1.start:
-        e1, e2 = e2, e1
-    gap = (e2.start - e1.end).total_seconds()
-    if gap >= 0:
-        return False
-    return gap + 60 * (event_tolerance(e1, rules, passengers)['departure']
-                       + event_tolerance(e2, rules, passengers)['arrival']) < 0
-
-
 def solo_shared_drop(e1, e2, passengers):
     """The one deterministic default: (person, shared event), or None."""
     from services.ride_groups import same_group
@@ -219,13 +199,18 @@ def solo_shared_drop(e1, e2, passengers):
     return None
 
 
-def resolve_passenger_double_bookings(events, passengers, rules=None):
+def resolve_passenger_double_bookings(events, passengers):
+    """Keep the historical solo/shared default by removing the solo passenger
+    from the shared ride's calendar ids. This keeps the solve feasible while
+    the app asks which event they will attend; it is not an attendance answer.
+    Return the assumed drops without writing not_going.
+    """
     dropped = {}
     candidates = sorted(filter(double_booking_candidate, events), key=lambda e: e.start)
     for i, e1 in enumerate(candidates):
         for e2 in candidates[i + 1:]:
             drop = solo_shared_drop(e1, e2, passengers)
-            if not drop or not passenger_overlap_banned(e1, e2, rules, passengers):
+            if not drop:
                 continue
             pid, multi = drop
             owner = next((p for p in passengers if str(p.id) == str(pid)), None)
@@ -233,7 +218,6 @@ def resolve_passenger_double_bookings(events, passengers, rules=None):
             kept = [c for c in multi.calendar_ids if str(c) not in owned]
             if kept:
                 multi.calendar_ids = kept
-                multi.not_going = list(dict.fromkeys([*(multi.not_going or []), pid]))
                 dropped.setdefault(multi.id, []).append(pid)
     return dropped
 
@@ -700,8 +684,7 @@ def solve_schedule(
             e1 = assignable_events[i]
             e2 = assignable_events[j]
             # True physical overlap in time
-            if (e1.start < e2.end and e2.start < e1.end
-                    and passenger_overlap_banned(e1, e2, rules, passengers)):
+            if e1.start < e2.end and e2.start < e1.end:
                 # Share passengers
                 shared = get_event_passenger_ids(e1, passengers).intersection(get_event_passenger_ids(e2, passengers))
                 if shared:
@@ -723,14 +706,23 @@ def solve_schedule(
     e_buffer_before = {}
     e_buffer_after = {}
     for e in assignable_events:
+        tol_arr = 0
+        tol_dep = 0
         bb = 0
         ba = 0
         for r in rules:
             if does_event_match_rule(e, r, passengers):
-                if r.constraint_type == 'buffer':
+                if r.constraint_type == 'tolerance':
+                    t_mins = getattr(r, 'tolerance_mins', 0)
+                    t_type = getattr(r, 'tolerance_type', 'both')
+                    if t_type in ['arrival', 'both']:
+                        tol_arr = max(tol_arr, t_mins)
+                    if t_type in ['departure', 'both']:
+                        tol_dep = max(tol_dep, t_mins)
+                elif r.constraint_type == 'buffer':
                     bb = max(bb, getattr(r, 'buffer_before_mins', 0))
                     ba = max(ba, getattr(r, 'buffer_after_mins', 0))
-        e_tolerances[e.id] = event_tolerance(e, rules, passengers)
+        e_tolerances[e.id] = {'arrival': tol_arr, 'departure': tol_dep}
         # A stated arrival counts exactly as a rule that asked for one.
         e_buffer_before[e.id] = max(bb, arrival_lead_mins(e))
         e_buffer_after[e.id] = ba

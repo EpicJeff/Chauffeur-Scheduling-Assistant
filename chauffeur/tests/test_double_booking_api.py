@@ -33,6 +33,8 @@ def scenario_refresh_answers_and_undo():
             p['calendar_ids'] = ['cal-' + p['id']]
         for e in original:
             storage.set_event_config(e.id, {'driver_attendance_mode': 'stay'})
+        if shape == 'parent':
+            original.append(ev('errand', 20, 21, ['cal-1'], 'Market', optional_decision='skip'))
         timings = []
         real_settle = db.settle
         def timed(*a, **kw):
@@ -62,6 +64,9 @@ def scenario_refresh_answers_and_undo():
             before = main._refresh_schedule_logic_impl()
             check('error' not in before, str(before))
             check(len(before['double_bookings']) == 1, f'{shape}: {before}')
+            check(all(not e['not_going'] for e in before['events']), 'defaults never mark attendance')
+            if shape == 'parent':
+                check(set(before['driver_events']['d1']) == {'soccer', 'piano', 'errand'}, 'defaults and ordinary skip preserve driver calendar')
             expected = 2 if shape == 'mixed' else 1
             check(len(before['assignments']) == expected, f'{shape}: initial assignments')
             check(len(before['unassigned']) == (0 if shape == 'mixed' else 1), f'{shape}: initial unassigned')
@@ -143,13 +148,13 @@ def scenario_watcher_and_cards():
 def scenario_tolerance_and_raw_calendar_ids():
     events = solo_pair()
     rule = Rule(driver_id='d1', passenger_ids=[SAM], constraint_type='tolerance', tolerance_mins=120, tolerance_type='arrival')
-    check(not db.find(events, PAX, rules=[rule]), 'tolerance permits pair')
-    check(not db.settle(events, PAX, [], rules=[rule]), 'settle shares tolerance')
+    check(db.find(events, PAX), 'any overlap asks despite tolerance')
+    check(db.settle(events, PAX, []), 'settle preserves question')
     from models.schemas import Driver
     from solver import matcher
     drivers = [Driver(id=d, name=d, color_code='#123456') for d in ('d1', 'd2')]
     assigned, unassigned, _, _ = matcher.solve_schedule(events, drivers, [rule], [], passengers=PAX)
-    check(len(assigned) == 2 and not unassigned, 'constraint 2b accepts tolerance too')
+    check(len(assigned) == 1 and len(unassigned) == 1, 'constraint 2b still bans overlap')
 
 
 def scenario_argyle_uses_same_choices_and_rejects_children():
@@ -218,6 +223,72 @@ def scenario_a_default_drop_does_not_hide_a_real_gap():
     records = db.settle(events, PAX, [])
     cache = cache_for(events, records, {'soccer': 'd1'}, ['piano'])
     check(not db.explains_unassigned('piano', cache), 'Sam is not attending the covered shared event')
+
+
+
+def scenario_long_chain_route_and_finding():
+    fresh()
+    events = [ev('a', 15, 17, [SAM], 'One'), ev('b', 16, 18, [SAM], 'Two'),
+              ev('c', 17.5, 19, [SAM], 'Three'), ev('d', 18.5, 20, [SAM], 'Four')]
+    records = db.find(events, PAX)
+    key = records[0]['key']
+    cache = cache_for(events, records)
+    storage.set_cached_schedule(cache)
+    date = DAY.date().isoformat()
+    storage.save_cached_daily_schedule(date, cache, 'hash')
+    storage.save_custom_schedule(date, date, cache, 'hash')
+    found = watchers._double_booked_findings(DAY.replace(hour=8))
+    findings.reconcile(found, ['double_booked'])
+    row = storage.get_finding_by_identity('double_booked:' + key)
+    storage.update_finding(row['id'], {'state': 'in_hand'})
+    with mock.patch.object(main, 'trigger_background_refresh'):
+        response = TestClient(main.app).post(f'/api/double-bookings/{key}/choose', json={'event_id': 'a'})
+    check(response.status_code == 200, response.text)
+    check('B is off for Sam' in response.json()['message'], 'human answer names dropped event')
+    check(storage.get_finding(row['id'])['state'] == 'done', 'route closes in-hand finding')
+    cached = storage.get_cached_schedule()['double_bookings']
+    open_records = [r for r in cached if r['state'] == 'open']
+    check(len(open_records) == 1, 'remaining conflict appears immediately')
+    for schedule in (storage.get_cached_daily_schedule(date)['schedule'],
+                     storage.get_custom_schedule(date, date)['schedule']):
+        check(schedule['double_bookings'] == cached, 'day and range keep remaining question too')
+    check({o['event_id'] for o in open_records[0]['options']} == {'c', 'd'}, 'remaining graph correct')
+    again = db.settle(deepcopy(events), PAX, storage.get_double_booking_choices())
+    check([r['key'] for r in again if r['state'] == 'open'] == [open_records[0]['key']], 'cached key survives solve')
+    remaining_key = open_records[0]['key']
+    check(db.choose(remaining_key, 'c')['status'] == 'success', 'remaining question can be answered')
+    twice = db.settle(deepcopy(events), PAX, storage.get_double_booking_choices())
+    check({r['key'] for r in twice} == {key, remaining_key}, 'both answer keys survive refresh')
+    check(all(r['state'] == 'settled' for r in twice), 'both conflicts settled')
+    db.undo(key)
+    findings.reconcile(watchers._double_booked_findings(DAY.replace(hour=8)), ['double_booked'])
+    check(storage.get_finding_by_identity('double_booked:' + key)['state'] == 'open', 'undo asks on next sweep')
+
+
+def scenario_split_argyle_and_unassigned():
+    from services import agent_tools_v2 as tools
+    fresh()
+    events = solo_pair()
+    records = db.find(events, PAX)
+    leg = events[1].model_copy(update={'id': 'piano_pickup', 'original_event_id': 'piano', 'event_type': 'pickup'})
+    cache = cache_for(events + [leg], records, {'soccer': 'd1'}, ['piano_pickup'])
+    storage.set_cached_schedule(cache)
+    check(db.explains_unassigned('piano_pickup', cache), 'leg is explained by original question')
+    with mock.patch.object(tools, '_find_event_fuzzy', return_value=(leg.model_dump(mode='json'), None)), mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id': SAM}):
+        result = tools.settle_double_booking('Sam', 'Piano', acting_member={'id': 'parent', 'role': 'parent'})
+    check(result['status'] == 'success' and result['record']['picked'] == 'piano', str(result))
+
+
+def scenario_hash_empty_attendance_is_unchanged():
+    events = solo_pair()
+    import hashlib
+    before = main.hash_events(events)
+    old_parts = [f"{e.id}|{e.start}|{e.end}|{e.location}|{e.title}" for e in sorted(events, key=lambda e: e.id)]
+    check(before == hashlib.sha256('||'.join(old_parts).encode()).hexdigest(), 'empty attendance keeps historical hash')
+    events[0].not_going = [SAM]
+    check(main.hash_events(events) != before, 'answered attendance invalidates day')
+    events[0].not_going = []
+    check(main.hash_events(events) == before, 'empty attendance restores day hash')
 
 
 if __name__ == '__main__':
