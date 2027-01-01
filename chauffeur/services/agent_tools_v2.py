@@ -429,15 +429,20 @@ def settle_double_booking(person: str, event_name: str, target_date: str = 'toda
     if not pid:
         pax, _ = _match_person(person, storage.get_all_passengers())
         pid = (pax or {}).get('id')
-    event_id = ev.get('original_event_id') or ev['id']
+    # Per-person copies share a title, so the lookup may return somebody
+    # else's copy: the named person's record decides which one is meant.
+    root = str(ev.get('original_event_id') or ev['id']).split('_unrolled_')[0]
+    def match(r):
+        return double_booking.record_event_id(ev, r) or next(
+            (o['event_id'] for o in r['options'] if o['event_id'].split('_unrolled_')[0] == root), None)
     records = (access.cached_schedule(_calendar_viewer.get()) or {}).get('double_bookings', [])
     records = sorted(records, key=lambda r: r['state'] != ('settled' if undo else 'open'))
     record = next((r for r in records if str(r['person_id']) == str(pid)
-                   and any(o['event_id'] == event_id for o in r['options'])), None)
+                   and match(r)), None)
     if not record:
         return {'status': 'error', 'message': double_booking.STALE_MESSAGE}
     return (double_booking.undo(record['key']) if undo else
-            double_booking.choose(record['key'], event_id, (acting_member or {}).get('id')))
+            double_booking.choose(record['key'], match(record), (acting_member or {}).get('id')))
 
 
 def decide_optional_event(event_name: str, target_date: str, decision: str,

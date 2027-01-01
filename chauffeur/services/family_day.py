@@ -80,9 +80,8 @@ def _raw_blocks_viewed(target, sched, now, *, viewer=access.HOUSE):
         blocks.append({'kind': 'outing', **o, 'events': lines,
                        'passengers': _union_people(lines)})
 
-    open_double_booked = {o['event_id'] for r in double_booking.visible_records(
-        sched.get('double_bookings', []), list(events.values())) if r['state'] == 'open'
-        for o in r['options']}
+    open_records = [r for r in double_booking.visible_records(
+        sched.get('double_bookings', []), list(events.values())) if r['state'] == 'open']
     for ev_id, ev in events.items():
         start = outings._parse((ev or {}).get('start'))
         if not ev or not start or start.date() != target:
@@ -104,7 +103,7 @@ def _raw_blocks_viewed(target, sched, now, *, viewer=access.HOUSE):
         # Covered beats unassigned (a ride somebody outside has is handled,
         # whatever the solve said before they took it), and a canceled event
         # needs nobody.
-        double_booked = (ev.get('original_event_id') or ev_id) in open_double_booked
+        double_booked = any(double_booking.record_event_id(ev, r) for r in open_records)
         nobody_going = ev.get('optional_decision') == 'skip' and bool(ev.get('not_going'))
         gap_explained = double_booking.explains_unassigned(ev_id, sched)
         needs_driver = (not cov and not ev.get('canceled') and not gap_explained and not nobody_going

@@ -2094,7 +2094,7 @@ async function buildCalendarEvents(startStr, endStr, opts = {}) {
                             props.doubleBookingData = {double_bookings:data.double_bookings || [], events:data.events || [], members:data.members || [], passengers:data.passengers || []};
                             props.notGoingNames = DoubleBooking.notGoing(source, data);
                             props.nobodyGoing = source.optional_decision === 'skip' && (source.not_going || []).length > 0;
-                            props.doubleBooked = DoubleBooking.recordsFor(data, source).some(r => r.state === 'open');
+                            props.doubleBooked = DoubleBooking.recordsFor(data, id).some(r => r.state === 'open');
                             const gaps = (data.events || []).filter(e => true_unassigned.includes(e.id)
                                 && (e.id === id || (e.original_event_id || e.id.replace(/_(dropoff|pickup)$/, '').split('_unrolled_')[0]) === id));
                             props.gapExplained = gaps.length > 0 && gaps.every(e => DoubleBooking.explainsUnassigned(e, data));

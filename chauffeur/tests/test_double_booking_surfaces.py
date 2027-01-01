@@ -47,6 +47,34 @@ def member_day_cases():
             storage.optional_decisions_table.truncate()
     return cases
 
+def open_copies():
+    # An unanswered copy without a driver must carry the label wherever the
+    # alarm is explained away, and a chat answer must reach the right copy.
+    from services import family_day
+    events = solo_pair()
+    events[1].id, events[1].original_event_id = 'piano_unrolled_0', 'piano'
+    sibling = events[1].model_copy(deep=True, update={'id':'piano_unrolled_1','calendar_ids':[KIM]})
+    events.append(sibling)
+    records = db.settle(events, PAX, [])
+    check([r['person_id'] for r in records] == [SAM], 'only one rider has a clash')
+    cache = cache_for(events, records, {'soccer':'d'}, ['piano_unrolled_0', 'piano_unrolled_1'],
+                      passengers=[p.model_dump() for p in PAX])
+    cache['true_unassigned'] = list(cache['unassigned'])
+    blocks = {b['event_id']: b for b in family_day._raw_blocks(DAY.date(), cache, DAY)['blocks'] if b.get('event_id')}
+    wall = home_board._tile_calendar(DAY.replace(hour=8), sched=cache, config={'view':'list','days':1})
+    rows = [e for e in wall['rows'] if e['title'] == events[1].title]
+    check(blocks['piano_unrolled_0']['double_booked'] and not blocks['piano_unrolled_0']['needs_driver'], 'family day labels the copy')
+    check(not blocks['piano_unrolled_1']['double_booked'] and blocks['piano_unrolled_1']['needs_driver'], "another rider's copy keeps its alarm")
+    check(sorted((e['double_booked'], e['needs_driver']) for e in rows) == [(False, True), (True, False)], 'the wall labels one copy and alarms for the other')
+    for found in (events[1], sibling):
+        with (mock.patch.object(tools, '_find_event_fuzzy', return_value=(found.model_dump(mode='json'), None)),
+              mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id':SAM}),
+              mock.patch.object(tools.access, 'cached_schedule', return_value=cache),
+              mock.patch.object(db, 'choose', return_value={'status':'success'}) as choose):
+            tools.settle_double_booking('Sam', 'piano', acting_member={'id':'p','role':'parent'})
+        check(choose.call_args and choose.call_args.args[:2] == (records[0]['key'], 'piano_unrolled_0'), 'chat answers for the named rider, whichever copy the title found')
+
+
 def scenario_unrolled_copies():
     import main
     from services import access, leave_by
@@ -76,6 +104,7 @@ def scenario_unrolled_copies():
         check(all(l['not_going']==[SAM] for l in ride['legs']), 'copy legs declined')
         check(day['launch']['event_id']=='soccer', 'launch uses picked occurrence')
         payloads.append({'schedule':cache,'ride':ride,'key':records[0]['key']})
+    open_copies()
     source = function_body((ROOT/'templates/app.html').read_text(encoding='utf-8'), 'declinedBookingRecord')
     script = "global.window=global;require(process.argv[1]);let scheduleData;" + source
     script += "for(const p of "+json.dumps(payloads)+"){scheduleData=p.schedule;require('assert').equal(declinedBookingRecord(p.ride.id,p.ride.not_going).key,p.key);require('assert').equal(DoubleBooking.recordsFor(scheduleData,p.ride.id).length,1,'exact copy wins over sibling');}"

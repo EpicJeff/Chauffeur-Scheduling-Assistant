@@ -2542,9 +2542,8 @@ def _tile_calendar(now, sched=None, settings=None, config=None, viewer=access.HO
                 days[d].append(row)
 
         from services import double_booking
-        open_double_booked = {o['event_id'] for r in double_booking.visible_records(
-            sched.get('double_bookings', []), sched.get('events', [])) if r['state'] == 'open'
-            for o in r['options']}
+        open_records = [r for r in double_booking.visible_records(
+            sched.get('double_bookings', []), sched.get('events', [])) if r['state'] == 'open']
         for ev in (sched.get('events') or []):
             # The trip's own span event covers every day of the trip and would
             # print on all five cards. The trips tile is where a trip belongs.
@@ -2563,7 +2562,7 @@ def _tile_calendar(now, sched=None, settings=None, config=None, viewer=access.HO
             nobody_going = ev.get('optional_decision') == 'skip' and bool(ev.get('not_going'))
             explained = double_booking.explains_unassigned(ev.get('id'), sched)
             needs_driver = ev.get('id') in unassigned and not explained and not nobody_going
-            double_booked = (ev.get('original_event_id') or ev['id']) in open_double_booked
+            double_booked = any(double_booking.record_event_id(ev, r) for r in open_records)
             place(start.date(), {
                 'title': ev.get('title') or 'Event',
                 'at': '' if ev.get('all_day') else _clock(start),
