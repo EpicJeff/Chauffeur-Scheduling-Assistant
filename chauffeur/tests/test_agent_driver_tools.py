@@ -208,6 +208,56 @@ SCENARIOS = [
     scenario_router_injects_the_family_roster,
 ]
 
+
+def scenario_second_review_clock():
+    from unittest.mock import patch
+    from services import agent_tools_v2 as tools
+    day = datetime.date.today().isoformat()
+    events = [{'id':str(h), 'title':'Soccer', 'start':day+f'T{h:02}:00:00'} for h in (9,18)]
+    with (patch.object(tools.access, 'cached_schedule', return_value={'events':events}),
+          patch.object(storage, 'get_all_drivers', return_value=[{'id':'mom','name':'Mom'}]),
+          patch.object(storage, 'add_override') as write):
+        for name in ('Soccer 6 p.m.', 'Soccer 6:00 p.m.', 'Soccer at 6', 'Soccer at 6:00', "6 o'clock Soccer", 'Soccer 18:00'):
+            result = tools.assign_driver_to_event_fuzzy(name, 'Mom', day)
+            check(result['status'] == 'success' and write.call_args.args[0]['event_id']=='18', str((name,result)))
+        for extra in (dict(events[0], id='cancel', status='cancelled'), dict(events[0], id='all', all_day=True),
+                      dict(events[0], id='bad', start='unreadable')):
+            with patch.object(tools.access, 'cached_schedule', return_value={'events':[events[1],extra]}):
+                check(tools.assign_driver_to_event_fuzzy('Soccer','Mom',day)['status']=='success', str(extra))
+        with patch.object(tools.access, 'cached_schedule', return_value={'events':events+[dict(events[0],id='six',start=day+'T06:00:00')]}):
+            check(tools.assign_driver_to_event_fuzzy('Soccer at 6','Mom',day)['status']=='error', 'two six oclocks require meridiem')
+        with patch.object(tools.access, 'cached_schedule', return_value={'events':[dict(e,not_going_passenger_ids=['rider-1']) for e in events]}):
+            check(tools.assign_driver_to_event_fuzzy('Soccer','Mom',day)['status']=='error', 'not going still counts')
+        for name in ('U12 Soccer', 'Soccer 2'):
+            check(tools.assign_driver_to_event_fuzzy(name,'Mom',day)['status']=='error', 'title number not time')
+
+SCENARIOS.append(scenario_second_review_clock)
+
+
+def scenario_third_review_title_numbers():
+    from unittest.mock import patch
+    from services import agent_tools_v2 as tools
+    day = datetime.date.today().isoformat()
+    def run(title, hours, name, **extra):
+        events = [{'id':str(h), 'title':title, 'start':day+f'T{h:02}:00:00'} for h in hours]
+        events += [dict(e, id='x'+e['id'], **extra) for e in events[-1:]] if extra else []
+        if extra:
+            events.pop(-2)
+        with (patch.object(tools.access, 'cached_schedule', return_value={'events':events}),
+              patch.object(storage, 'get_all_drivers', return_value=[{'id':'mom','name':'Mom'}]),
+              patch.object(storage, 'add_override') as write):
+            result = tools.assign_driver_to_event_fuzzy(name, 'Mom', day)
+            return write.call_args.args[0]['event_id'] if write.called else result['message']
+    check(run('Swim at 10 Oaks', (9,10), 'Swim at 10 Oaks 9 AM') == '9', 'the said clock wins over the title')
+    check('Which one' in run('Swim at 10 Oaks', (9,10), 'Swim at 10 Oaks'), 'a title number settles nothing')
+    check(run('Gym at 24 Hour', (9,18), 'Gym at 24 Hour 6 PM') == '18', 'title then clock')
+    check(run('Soccer', (9,18), 'Soccer 6 o\u2019clock') == '18', 'curly apostrophe')
+    check('Is that the one' in run('Soccer', (16,18), 'Soccer 6 PM', status='cancelled'), 'the asked-for time is cancelled')
+    check(run('Soccer', (16,18), 'Soccer', status='cancelled') == '16', 'no clock, one live event')
+    check(run('Soccer', (16,18), 'Soccer 4 PM', status='cancelled') == '16', 'clock fits the live event')
+
+SCENARIOS.append(scenario_third_review_title_numbers)
+
 if __name__ == "__main__":
     import traceback
     failed = 0

@@ -12,6 +12,23 @@ from tools.demo_isolation import DEMO_TIMEZONE, fresh_data_folder
 NAMES = ('Avery', 'Jordan', 'Pip', 'Milo')
 
 
+def button_effects_sample():
+    """Invented button wording for the narrow-phone review shot."""
+    from services import action_effects
+    targets = {'person': 'Dana', 'thing': 'Thursday Soccer practice and pickup',
+               'request': 'take Thursday Soccer practice and pickup'}
+    options = []
+    for verb, kind in [('assign', 'assign'), ('ask', 'ask_pick'), ('message', 'message'),
+                       ('plan', 'plan'), ('discuss', 'discuss')]:
+        words = action_effects.describe(kind, targets)
+        options.append({'id': verb, 'verb': verb, 'label': words['label'],
+                        'effect': words['effect'], 'payload': {}})
+    return {'kind': 'insight', 'id': 'demo-button-effects', 'title': 'Thursday needs a driver',
+            'suggestion': 'Dana may be able to cover the pickup.', 'state': 'active',
+            'status_note': 'Choose whether to assign, ask, or talk it over.',
+            'options': options, 'next_step': options[0]}
+
+
 def double_booked_schedule(schedule):
     """Opt-in question fixture; the existing demo schedule stays unchanged."""
     result = copy.deepcopy(schedule)

@@ -3497,7 +3497,7 @@ def prune_mind(insights_before_ts: float, noticings_before_ts: float = None) -> 
                 doomed += 1
         for r in [dict(x) for x in mind_insights_table.all()]:
             if r.get('state') != 'active' \
-                    and (r.get('resolved_ts') or r.get('created_ts') or 0) \
+                    and max(r.get('resolved_ts') or 0, r.get('created_ts') or 0, r.get('held_ts') or 0) \
                     < insights_before_ts:
                 deletion.check()
                 mind_insights_table.remove(Query().id == r['id'])

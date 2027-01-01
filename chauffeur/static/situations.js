@@ -5,7 +5,7 @@
 // Read-only renders (a wall, no identity) draw no buttons at all.
 window.Situations = (function () {
   const VERB_LABELS = {
-    'assign': 'Assign', 'ask': 'Ask', 'plan': 'Plan', 'prepare': 'Line it up', 'do': 'Approve',
+    'message': 'Message', 'discuss': 'Talk it over', 'assign': 'Assign', 'ask': 'Ask', 'plan': 'Plan', 'prepare': 'Line it up', 'do': 'Approve',
     'done': 'Done', 'skip': 'Skip', 'research': 'Look it up', 'draft': 'Draft', 'advance': 'Next step',
     'answer': 'Answer', 'close': 'Close', 'snooze': 'Not now', 'dismiss': 'Dismiss', 'own': 'I\'ll handle it',
     'unread': 'Argyle got it wrong', 'release': 'Share', 'submit': 'Book it', 'verify': 'Did it go through?',
@@ -77,8 +77,9 @@ window.Situations = (function () {
 
   function cardHtml(s, ctx) {
     ctx = ctx || {};
-    const opts = s.options || [];
-    const next = s.next_step;
+    const opts = (s.options || []).filter(o => (o.verb !== 'discuss' || typeof ctx.openChat === 'function')
+      && (o.verb !== 'message' || ctx.memberId));   // an admin page has nobody to send it as
+    const next = opts.find(o => s.next_step && o.id === s.next_step.id) || (s.next_step ? opts[0] : null);
     // unread lives under its ask's ledger line (askLine), not in the option row.
     const rest = opts.filter(o => (!next || o.id !== next.id) && o.verb !== 'unread');
     // A viewer who cannot act (a child owner, a wall) still reads the
@@ -94,9 +95,14 @@ window.Situations = (function () {
     const handLink = handUrl
       ? `<div class="mt-1"><a class="sit-link text-xs text-blue-400 underline underline-offset-2" href="${esc(handUrl)}" target="_blank" rel="noopener">Open it</a></div>`
       : '';
+    function optionHtml(o, primary) {
+      const button = `<button style="max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left" class="${primary ? PRIMARY : QUIET}" data-sit-act="${esc(o.id)}">${esc(o.label)}</button>`;
+      const detail = o.detail ? `<div class="text-xs text-gray-300 mt-1">${esc(o.detail)}</div>` : '';
+      return o.effect || detail ? `<div style="width:100%;min-width:0;padding-bottom:6px">${detail}${button}${o.effect ? `<div class="text-xs text-gray-400 mt-0.5">${esc(o.effect)}</div>` : ''}</div>` : button;
+    }
     const buttons = ((ctx.canWrite && !ctx.readOnly)
-      ? `<div class="sit-next mt-2">${next ? `<button class="${PRIMARY}" data-sit-act="${esc(next.id)}">${esc(next.label)}</button>` : ''}</div>
-         <div class="sit-options flex flex-wrap gap-2 mt-1.5">${rest.map(o => `<button class="${QUIET}" data-sit-act="${esc(o.id)}">${esc(o.label)}</button>`).join('')}</div>`
+      ? `<div class="sit-next mt-2">${next ? optionHtml(next, true) : ''}</div>
+         <div class="sit-options flex flex-wrap gap-2 mt-1.5">${rest.map(o => optionHtml(o, false)).join('')}</div>`
       : askOnly) + handLink;
     const since = when(s.since);
     const meta = [s.state, since ? `since ${since}` : '', s.due ? `due ${dueLabel(s.due)}` : '', (s.people || []).join(', ')].filter(Boolean).join(' · ');
@@ -109,7 +115,8 @@ window.Situations = (function () {
     const subj = s.subject
       ? `<div class="sit-subject text-[11px] text-indigo-300 mt-0.5" data-sit-subject="${esc(s.subject.kind)}:${esc(s.subject.id)}">About: ${subjTarget}</div>`
       : '';
-    const note = s.note_source === 'argyle'
+    // With nothing to add, the note is the title again: say it once.
+    const note = (s.status_note || '') === (s.title || '') ? '' : s.note_source === 'argyle'
       ? `<div class="sit-note text-xs text-gray-400 italic mt-0.5" data-source="argyle">${esc(s.status_note)}</div>`
       : `<div class="sit-note text-xs text-gray-500 mt-0.5" data-source="fallback">${esc(s.status_note)}</div>`;
     return `<div class="situation-card bg-gray-900 border border-gray-800 rounded-2xl p-3" data-kind="${esc(s.kind)}" data-id="${esc(s.id)}">
@@ -120,6 +127,7 @@ window.Situations = (function () {
       <div class="text-[11px] text-gray-600 mt-0.5">${esc(meta)}</div>
       ${subj}
       ${note}
+      ${s.suggestion ? `<div class="text-xs text-gray-400 mt-1">Argyle suggests: ${esc(s.suggestion)}</div>` : ''}
       ${buttons}
       <div class="sit-ask-flow mt-2" style="display:none"></div>
       <div class="sit-asks">${(s.asks || []).filter(a => a.state !== 'withdrawn').map(a => askLine(a, ctx)).join('')}</div>
@@ -165,6 +173,11 @@ window.Situations = (function () {
       return;
     }
     const payload = {};
+    if (option.verb === 'message') {
+      const text = window.promptInput ? await promptInput(option.label, '', { value: option.payload.text || '', okText: 'Send', maxLength: 1000 }) : null;
+      if (!text || !text.trim()) return;
+      payload.text = text.trim().slice(0, 1000);
+    }
     // Closing is the one verb with no way back (a closed thread cannot be
     // reopened), so it asks first wherever the card is drawn.
     if (option.verb === 'close' && window.promptConfirm) {
@@ -188,6 +201,7 @@ window.Situations = (function () {
     }
     try {
       const data = await post(ctx, `api/situations/${s.kind}/${s.id}/act`, { verb: option.verb, option_id: option.id, payload });
+      if (data.open && data.open.kind === 'argyle' && typeof ctx.openChat === 'function') ctx.openChat(data.open.channel_id);
       if (data.message && option.verb !== 'own') alert_(data.message);
     } catch (e) { alert_(e.message); }
     if (ctx.onChange) ctx.onChange(option.verb);
@@ -266,7 +280,7 @@ window.Situations = (function () {
           const a = data.ask, ch = (data.channels || []).find(c => c.channel === b.dataset.askChannel) || { channel: b.dataset.askChannel };
           if (b.dataset.askChannel === 'chauffeur') { flow.style.display = 'none'; alert_(`Sent to ${a.to_name} on Chauffeur.`); if (ctx.onChange) ctx.onChange(); return; }
           a.link = ch.link; flow.innerHTML = draftHtml(a, ch);
-        } catch (e) { alert_(e.message); }
+        } catch (e) { alert_(e.message); if (ctx.onChange) ctx.onChange(); }
         finally { inFlight = false; }
         return;
       }
@@ -378,7 +392,9 @@ window.Situations = (function () {
         const option = (s.options || []).find(o => o.id === b.dataset.sitAct); if (!option) return;
         if (ctx2.intercept && ctx2.intercept(s, option, card)) return;
         if (option.verb === 'ask') return ask(s, option, ctx2, card);
-        return act(s, option, ctx2);
+        if (b.disabled) return;
+        b.disabled = true;
+        try { return await act(s, option, ctx2); } finally { b.disabled = false; }
       }
       if (b.dataset.askAnswer) {
         try { const d = await post(ctx2, `api/asks/${b.dataset.askId}/answer`, { answer: b.dataset.askAnswer, reported: true }); if (d.message) alert_(d.message); }

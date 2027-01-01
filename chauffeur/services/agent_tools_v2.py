@@ -340,6 +340,65 @@ def assign_driver_to_event_fuzzy(event_name: str, driver_name: str, target_date:
     if err:
         return {"status": "error", "message": err}
 
+    # Only assignments need this disambiguation; other fuzzy lookup callers
+    # retain their existing behaviour. Shared copies at one instant are one ride.
+    import re
+    from services.double_booking import local_time
+    events = (access.cached_schedule(access.HOUSE if spoken else _calendar_viewer.get()) or {}).get('events', [])
+    if spoken:
+        from services.voice_tools import speech_safe
+        events = [e for e in events if speech_safe(e)]
+    try:
+        day = local_time(target_event['start']).date()
+        matches, skipped = [], False
+        for e in events:
+            if str(e.get('title', '')).casefold() != str(target_event.get('title', '')).casefold():
+                continue
+            if e.get('status') == 'cancelled' or e.get('cancelled') or e.get('all_day') or e.get('is_all_day'):
+                skipped = skipped or str(e.get('start', ''))[:10] == str(target_event['start'])[:10]
+                continue
+            try:
+                dt = local_time(e.get('start'))
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if dt.date() == day:
+                matches.append((e, dt))
+        # A lone all-day/cancelled match keeps the lookup's historical behaviour.
+        if not matches:
+            matches, skipped = [(target_event, local_time(target_event['start']))], False
+        elif all(e.get('id') != target_event.get('id') for e, _ in matches):
+            target_event = matches[0][0]
+        starts = {dt for _, dt in matches}
+        # The title's own numbers are not a clock ("Swim at 10 Oaks").
+        title = str(target_event.get('title') or '').strip()
+        said = re.sub(r'(?<!\w)' + re.escape(title) + r'(?!\w)', ' ', event_name, flags=re.I) if title else event_name
+        if len(starts) > 1 or skipped:
+            # A number embedded in a title is not a clock. Explicit clock markers
+            # include AM/PM (with dots), a colon, 'at', and o'clock.
+            clock = re.search(r"\b(?:(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?(?!\w)|(?:at\s+)(\d{1,2})(?::(\d{2}))?\b|(\d{1,2}):(\d{2})\b|(\d{1,2})\s+o['\u2019]clock\b)", said, re.I)
+            narrowed = []
+            if clock:
+                meridiem = clock.group(3)
+                hour = int(clock.group(1) or clock.group(4) or clock.group(6) or clock.group(8))
+                minute_text = clock.group(2) or clock.group(5) or clock.group(7)
+                minute = int(minute_text) if minute_text is not None else None
+                if meridiem and 1 <= hour <= 12:
+                    hours = {hour % 12 + (12 if meridiem.lower() == 'p' else 0)}
+                elif not meridiem and 0 <= hour <= 23:
+                    hours = {hour, hour % 12, hour % 12 + 12} if 1 <= hour <= 12 else {hour}
+                else:
+                    hours = set()
+                narrowed = [(e, dt) for e, dt in matches if dt.hour in hours and (minute is None or dt.minute == minute)]
+            if len({dt for _, dt in narrowed}) != 1 and (clock or len(starts) > 1):
+                times = ', '.join(dt.strftime('%I:%M %p').lstrip('0') for dt in sorted(starts))
+                if len(starts) == 1:
+                    return {'status': 'error', 'message': f"{target_event.get('title')} is at {times}. Is that the one?"}
+                return {'status': 'error', 'message': f"{target_event.get('title')} has events at {times}. Which one?"}
+            if narrowed:
+                target_event = narrowed[0][0]
+    except (ValueError, TypeError, KeyError):
+        return {'status': 'error', 'message': 'That event time could not be checked. Take another look.'}
+
     # Speech-tolerant, because the name in a voice command has been through
     # speech-to-text. The old match was `name in driver.name` plus a lookup of
     # a "hashtag" key that does not exist on a Driver (the field is `hashtags`,
@@ -362,7 +421,24 @@ def assign_driver_to_event_fuzzy(event_name: str, driver_name: str, target_date:
                 "message": f"Could not find a driver matching '{driver_name}'. "
                            f"The drivers are: {', '.join(known)}."}
         
-    # Set the override
+    return _write_driver_override(target_event, target_driver, acting_member, actor_provenance)
+
+
+def assign_driver_to_event(event_id, driver_id, event_start=None, acting_member=None, actor_provenance=None):
+    """Assign an exact occurrence only while its time and the rota still match."""
+    from services import coverage_options, storage
+    with storage.db_lock:
+        event = next((e for e in (access.cached_schedule() or {}).get('events', [])
+                      if str(e.get('id')) == str(event_id)), None)
+        driver = next((d for d in coverage_options.rota() if str(d.get('driver_id')) == str(driver_id)), None)
+        if not event or not driver or (event_start is not None and str(event.get('start')) != str(event_start)):
+            return {'status': 'error', 'message': 'That event or driver moved; take another look.'}
+        return _write_driver_override(event, {**driver, 'id': driver['driver_id']}, acting_member, actor_provenance)
+
+
+def _write_driver_override(target_event, target_driver, acting_member=None, actor_provenance=None):
+    from services.storage import add_override
+    # Shared override write for exact and fuzzy callers.
     override_data = {
         "event_id": target_event["id"],
         "override_type": "driver",
@@ -462,8 +538,20 @@ def settle_double_booking(person: str, event_name: str, target_date: str = 'toda
             (o['event_id'] for o in r['options'] if o['event_id'].split('_unrolled_')[0] == root), None)
     records = sched.get('double_bookings', [])
     records = sorted(records, key=lambda r: r['state'] != ('settled' if undo else 'open'))
+    def on_requested_day(record):
+        matched_id = match(record)
+        option = next((o for o in record['options'] if o['event_id'] == matched_id), None)
+        try:
+            # The record belongs to its earliest event's day; the requested
+            # event may be after midnight. Still reject a corrupted/stale
+            # record whose own day agrees with none of its original options.
+            record_day = min(double_booking.local_day(o.get('start')) for o in record['options'])
+            return (option is not None and record.get('date') == record_day
+                    and double_booking.local_day(option.get('start')) == day)
+        except (ValueError, TypeError, OverflowError):
+            return False
     record = next((r for r in records if str(r['person_id']) == str(pid)
-                   and r.get('date') == day and match(r)), None)
+                   and on_requested_day(r)), None)
     if not record:
         return {'status': 'error', 'message': double_booking.STALE_MESSAGE}
     return (double_booking.undo(record['key']) if undo else
@@ -2056,7 +2144,7 @@ def explain_situation(ref: str = '', kind: str = None, acting_member: dict = Non
         return {"status": "error", "message": why}
     row = _sit.load(*found)
     s = _render_at(found[0], row, _conversation_view(found[0], row, acting_member, focus_key), acting_member, focus_key)
-    opts = '\n'.join(f"  {i + 1}. {o['label']} [{o['verb']}, option {o['id']}]" for i, o in enumerate(s['options']))
+    opts = '\n'.join(f"  {i + 1}. {o['label']} [{o['verb']}, option {o['id']}] {o.get('effect', '')}" for i, o in enumerate(s['options']))
     asks = '\n'.join(f"  - asked {a.get('to_name')} by {a.get('channel')}: {a.get('what')}: {a.get('state')}"
                      + (f" / {a['outcome']}" if a.get('outcome') else '') for a in s['asks']) or '  (none)'
     msg = (f"{s['title']}\nStatus: {s['status_note']}\nOptions:\n{opts}\nAsks so far:\n{asks}")
@@ -2074,6 +2162,11 @@ def act_on_situation(ref: str = '', verb: str = '', option_id: str = None, kind:
         return {"status": "error",
                 "message": "Booking, submitting and sharing the family's details take a tap, not a word: tap it on the "
                            "Missions page, the thread card or the DM card."}
+    if verb in ('message', 'discuss'):
+        # The button promises the person sees the words before they go.
+        return {"status": "error",
+                "message": "That one takes a tap on the card, so the person sees the words before they are sent."
+                           if verb == 'message' else "We are already talking about it."}
     if verb == 'release':
         # The family's details leave the house on the person's own tap, never
         # on the model's reading of their words (2026-10-11: "enter my
@@ -2153,6 +2246,9 @@ def act_on_situation(ref: str = '', verb: str = '', option_id: str = None, kind:
                    viewer=_viewer_at(k, row, projection, acting_member))
     if res.get('status') == 'refused':
         return {"status": "error", "message": res.get('message')}
+    selected = next((o for o in projected['options'] if o['id'] == option_id), {})
+    if selected.get('effect'):
+        res['effect'] = selected['effect']
     return res
 
 
@@ -5659,7 +5755,7 @@ def get_available_tools() -> List[Dict]:
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "event_name": {"type": "string", "description": "The name of the event or a substring of it."},
+                    "event_name": {"type": "string", "description": "The name of the event or a substring of it. When two events share a name, put the time in event_name, for example Soccer 6 PM."},
                     "driver_name": {"type": "string", "description": "The name or role of the driver to assign."},
                     "target_date": {"type": "string", "description": "The date the event occurs as YYYY-MM-DD, resolved from the CURRENT DATE in your context (relative terms like 'tonight' or 'tomorrow' are also accepted)."}
                 },
@@ -6203,7 +6299,7 @@ def get_available_tools() -> List[Dict]:
             "description": "Do one of a situation's options: assign a driver, approve a step, set a thread's next step, answer a mission, snooze, dismiss, take it yourself, mark it handled, or say Argyle read a reply wrong (unread). answer also steers a mission that is still running. 'Handle it' / 'do that' with no name means the one we are talking about. Use start_ask to ask somebody. NEVER the release verb: sharing the family's contact details is the person's own tap (Share on the Missions page, the thread card or the DM card), not something you do from their words.",
             "parameters": {"type": "object",
                            "properties": {"ref": {"type": "string", "description": "Id or title fragment; empty for the one we are talking about."},
-                                          "verb": {"type": "string", "enum": ["go_to", "assign", "plan", "prepare", "do", "done", "skip", "research", "draft", "advance", "answer", "close", "snooze", "dismiss", "own", "unread", "release", "subject"]},
+                                          "verb": {"type": "string", "enum": ["go_to", "assign", "plan", "prepare", "do", "done", "skip", "research", "draft", "advance", "answer", "close", "snooze", "dismiss", "own", "unread", "release", "subject", "approve_plan", "run_stage"]},
                                           "option_id": {"type": "string", "description": "The option id from explain_situation, when the verb has more than one."},
                                           "kind": {"type": "string"},
                                           "text": {"type": "string", "description": "For answer/draft/research: the text. For advance: the next action. For subject: what it is about."},
@@ -7927,7 +8023,7 @@ class SetStepStateTool(BaseModel):
 class ActOnSituationTool(BaseModel):
     """Do one of a situation's options (not asking somebody: that is start_ask)."""
     ref: Optional[str] = Field('', description="Id or title fragment; empty for the one being talked about.")
-    verb: str = Field(..., description="go_to|assign|plan|prepare|do|done|skip|research|draft|advance|answer|close|snooze|dismiss|own|subject")
+    verb: str = Field(..., json_schema_extra={"enum": ["go_to", "assign", "plan", "prepare", "do", "done", "skip", "research", "draft", "advance", "answer", "close", "snooze", "dismiss", "own", "unread", "release", "subject", "approve_plan", "run_stage"]}, description="An available option verb; asking uses start_ask.")
     option_id: Optional[str] = Field(None, description="The option id from explain_situation.")
     kind: Optional[str] = None
     text: Optional[str] = Field(None, description="For answer/draft/research: the text. For advance: the next action. For subject: what it is about.")

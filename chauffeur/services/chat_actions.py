@@ -388,14 +388,40 @@ def run_suggestion_funnel(channel: dict, sender: dict, body: str,
         return None
 
 
+def describe_proposal(action_type, payload):
+    """The sole adapter from executable proposal fields to button words."""
+    from datetime import date, datetime
+    from services import action_effects
+    p = payload if isinstance(payload, dict) else {}
+    thing = p.get('event_name') or p.get('title') or p.get('event_title') or p.get('name')
+    day = p.get('target_date') or p.get('anchor_date') or p.get('start')
+    if day and thing:
+        try:
+            from services.double_booking import local_time
+            d = date.fromisoformat(str(day)) if len(str(day)) == 10 else local_time(day).date()
+            when = d.strftime('%A') if 0 <= (d - date.today()).days < 7 else d.isoformat()
+            thing = when + ' ' + str(thing)
+        except (ValueError, TypeError):
+            pass
+    return action_effects.describe(action_type, {
+        'person': p.get('driver_name') or p.get('contact_name') or p.get('person_name'),
+        'thing': thing, 'request': p.get('request') or p.get('what') or ('take ' + str(thing) if thing else None)})
+
+
 def build_card(proposal_id: str, action_type: str, summary: str, status: str) -> dict:
     """The interactive card payload carried on an Argyle chat message. When the
     proposal is still open it offers Approve/Dismiss; once resolved it renders as
     a static status chip (no live buttons)."""
+    from services import storage
+    prop = storage.get_action_proposal(proposal_id) or {}
+    words = describe_proposal(action_type, prop.get('payload'))
+    # The card's title is the summary already, so an unworded action keeps
+    # the plain button it always had.
+    approve_label = 'Approve' if words['kind'] == 'run' else words['label']
     actions = []
     if status == "proposed":
         actions = [
-            {"label": "Approve", "style": "primary", "proposal_id": proposal_id, "act": "approve"},
+            {"label": approve_label, "style": "primary", "proposal_id": proposal_id, "act": "approve"},
             {"label": "Dismiss", "style": "default", "proposal_id": proposal_id, "act": "dismiss"},
         ]
         if action_type == 'board_round':
@@ -425,6 +451,8 @@ def build_card(proposal_id: str, action_type: str, summary: str, status: str) ->
         "proposal_id": proposal_id,
         "action_type": action_type,
         "action_label": label,
+        # Only while there is a button to explain.
+        "effect": words["effect"] if status == 'proposed' else '',
         "title": summary,
         "status": status,          # proposed | approved | dismissed
         "actions": actions,

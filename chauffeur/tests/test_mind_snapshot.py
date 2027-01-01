@@ -105,7 +105,7 @@ def scenario_snapshot_lines_carry_refs_the_model_can_cite():
                         next_action='call county', created_by='mom')
         text = mind.snapshot(datetime.datetime.now())
         karate = [l for l in text.splitlines() if 'Karate' in l and 'driver' in l]
-        check(karate and '#eevt12345' in karate[0], f"event line tagged: {karate}")
+        check(karate and mind.ref('e', 'evt1234567890') in karate[0], f"event line tagged: {karate}")
         fnd = [l for l in text.splitlines() if 'No driver yet' in l]
         check(fnd and '#ffnd12345' in fnd[0], f"finding line tagged: {fnd}")
         deck = [l for l in text.splitlines() if 'Deck permit' in l]
@@ -135,7 +135,18 @@ def scenario_open_threads_reach_snapshot():
     check('[quiet]' in text, "a stalled thread carries its stall reason")
 
 
+def scenario_event_tags_use_whole_occurrence_id():
+    import hashlib
+    ids = ['family@group.calendar.google.com::abc_20270107T170000',
+           'family@group.calendar.google.com::def_20270107T170000',
+           'family@group.calendar.google.com::abc_20270114T170000']
+    tags = [mind.ref('e', eid) for eid in ids]
+    check(len(set(tags)) == 3, 'same calendar and recurring occurrences are distinct')
+    check(tags == ['#e' + hashlib.sha1(eid.encode()).hexdigest()[:8] for eid in ids], 'sha1 tags')
+
+
 if __name__ == '__main__':
+    scenario_event_tags_use_whole_occurrence_id()
     scenario_family_channel_in_dms_out()
     scenario_dms_and_gifts_structurally_absent()
     scenario_hash_stability()

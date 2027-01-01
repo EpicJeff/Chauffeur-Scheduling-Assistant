@@ -96,6 +96,25 @@ def _protected_window(member_id, ev_start):
     return None
 
 
+def rota() -> list:
+    """The family drivers eligible for offers, regardless of today's clock."""
+    members = {}
+    for m in storage.get_all_members(include_archived=True):
+        if m.get('driver_id'):
+            did = str(m['driver_id'])
+            if did not in members or m.get('status') not in ('disabled', 'archived'):
+                members[did] = m
+    out = []
+    for d in storage.get_all_drivers():
+        did = str(d.get('id') or d.get('doc_id') or '')
+        member = members.get(did) or {}
+        if not did or d.get('is_disabled') or member.get('status') in ('disabled', 'archived'):
+            continue
+        out.append({'driver_id': did, 'name': d.get('name') or 'Somebody',
+                    'member_id': member.get('id') or ''})
+    return out
+
+
 def driver_options(ev, cache):
     """Every family driver, sorted into free and not, each with a reason.
 
@@ -116,36 +135,16 @@ def driver_options(ev, cache):
     ev_end = _parse(ev.get('end')) or ev_start + datetime.timedelta(hours=1)
     events = {str(e.get('id')): e for e in (cache.get('events') or [])}
     assignments = dict(cache.get('assignments') or {})
-    members_by_driver = {}
-    for m in storage.get_all_members():
-        if m.get('driver_id'):
-            members_by_driver[str(m['driver_id'])] = m
-
     free, blocked = [], []
-    for d in storage.get_all_drivers():
-        d_id = str(d.get('id') or d.get('doc_id') or '')
-        name = d.get('name') or 'Somebody'
-        if not d_id:
-            continue
-        # Off the rota is off the rota: `is_disabled` is the one field the solver
-        # reads (main.py builds its drivers from it; archiving flips it too), and
-        # an archived member is already gone from get_all_members, so this is
-        # the check that sees them. Offering somebody the solver will never
-        # pick is a tap into nothing.
-        if d.get('is_disabled'):
-            continue
-        member = members_by_driver.get(d_id) or {}
-        # A disabled or archived member is not a driver any more (member status
-        # ladder) — offering them would be offering somebody who cannot answer.
-        if member.get('status') in ('disabled', 'archived'):
-            continue
+    for d in rota():
+        d_id, name = d['driver_id'], d['name']
         busy = _driver_busy(d_id, ev_start, ev_end, events, assignments)
         if busy:
             blocked.append({'id': d_id, 'name': name, 'kind': 'driving',
                             'event_id': str(busy.get('id') or ''),
                             'reason': f"driving {busy.get('title') or 'another event'}"})
             continue
-        pc = _protected_window(member.get('id'), ev_start)
+        pc = _protected_window(d['member_id'] or None, ev_start)
         if pc:
             blocked.append({'id': d_id, 'name': name, 'kind': 'protected',
                             'commitment_id': str(pc.get('id') or ''),

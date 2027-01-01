@@ -13,7 +13,7 @@ import time
 import uuid
 from typing import List, Optional
 
-from services import storage, access, built_cards
+from services import storage, access, built_cards, coverage_options
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,290 @@ def ref(prefix: str, obj_id) -> str:
     """The short tag a snapshot line carries (#e1a2b3c4 for an event, #f… a
     finding, #t… a thread) so an insight can say what it is ABOUT. Members
     go by name. These, not the model's slug, are an insight's identity."""
-    return f"#{prefix}{str(obj_id or '')[:8]}"
+    value = str(obj_id or '')
+    return f"#{prefix}{hashlib.sha1(value.encode()).hexdigest()[:8] if prefix == 'e' else value[:8]}"
+
+
+def _string(value):
+    return str(value if value is not None else '').strip()
+
+
+def _person(value, members, rota=()):
+    want = _string(value)
+    people = [m for m in members if not m.get('system')
+              and m.get('status') not in ('disabled', 'archived')]
+    exact = [m for m in people if _string(m.get('id')) == want and want]
+    matches = exact or [m for m in people if want and want.casefold() in
+                       (_string(m.get('name')).casefold(),
+                        (_string(m.get('name')).split() or [''])[0].casefold())]
+    if matches:
+        return matches[0] if len(matches) == 1 else None
+    drivers = [d for d in rota if want and want.casefold() in
+               (_string(d.get('name')).casefold(), (_string(d.get('name')).split() or [''])[0].casefold(),
+                _string(d.get('driver_id')).casefold())]
+    if len(drivers) != 1:
+        return None
+    d = drivers[0]
+    if d.get('member_id'):
+        return next((m for m in people if _string(m.get('id')) == _string(d['member_id'])), None)
+    return {'name': d.get('name'), 'driver_id': d['driver_id']}
+
+
+def _person_driver(person, rota):
+    if not person or person.get('status') in ('disabled', 'archived'):
+        return None
+    return next((d for d in rota if
+                 (_string(d.get('member_id')) and _string(d.get('member_id')) == _string(person.get('id')))
+                 or (_string(person.get('driver_id')) and _string(d.get('driver_id')) == _string(person.get('driver_id')))), None)
+
+
+def resolve_move(raw, events, members, rota) -> dict | None:
+    """Resolve model words only against the supplied household view and roster."""
+    if not isinstance(raw, dict):
+        return None
+    kind = _string(raw.get('type'))
+    if kind not in ('assign', 'ask', 'message', 'plan', 'discuss'):
+        return None
+    person = _person(raw.get('person'), members, rota)
+    driver = _person_driver(person, rota)
+    tag = _string(raw.get('event')).lower()
+    matches = [e for e in events if ref('e', e.get('id')) == tag] if tag else []
+    event = matches[0] if len(matches) == 1 else None
+    request, text = _string(raw.get('request')), _string(raw.get('text'))
+    if kind in ('assign', 'ask', 'message') and (not person or (kind != 'assign' and not person.get('id'))):
+        return None
+    drive = (raw.get('drive') if isinstance(raw.get('drive'), bool) else
+             asks_to_drive(request, (event or {}).get('title'), (event or {}).get('start'))) if kind == 'ask' else False
+    if (tag and not event) or (kind == 'assign' and (not driver or not event)) \
+            or (kind == 'ask' and ((not request and not drive) or (drive and (not event or not driver)) or
+                (not drive and request_to_drive(request, members, (event or {}).get('title')) and not driver))) \
+            or (kind == 'message' and not text):
+        return None
+    if kind == 'ask' and not drive:
+        driver = None
+    person, driver, event = person or {}, driver or {}, event or {}
+    return {k: _string(v) for k, v in {
+        'type': kind, 'person_id': person.get('id'), 'person_name': person.get('name'),
+        'driver_id': driver.get('driver_id'), 'event_id': event.get('id'),
+        'event_title': 'Busy' if event.get('visibility') in ('private', 'confidential') else event.get('title'),
+        'event_start': event.get('start'),
+        'request': request, 'text': text, 'drive': '1' if drive else ''}.items()}
+
+
+_DRIVING = re.compile(r'\b(?:driv(?:e|es|ing)|rides?|pick(?:s|ing)?[\s-]*ups?|drop(?:s|ping)?[\s-]*offs?'
+                      r'|cover(?:s|ing)?|(?:school|car)\s*run|carpool)\b|\btak(?:e|es|ing)\b.*\bto\b', re.I)
+_DOES = (r"(?:(?:to|can|could|should|will|would|might|may)\s+)?(?:also\s+)?"
+         r"(?:bring|get|driv(?:e|es|ing)|tak(?:e|es|ing)|cover(?:s|ing)?|do|does|doing|handles?|runs?|picks?|drops?)\b")
+_STARTS_DRIVING = re.compile(r'^\s*(?:drive|driving|take|cover|handle|carpool|school run|pick\s*up|drop\s*off|pick|drop|bring|get|do)\b', re.I)
+
+
+def asks_to_drive(request, title='', start=None) -> bool:
+    """Is a yes to this request a yes to DRIVING the event? Stricter than
+    `_DRIVING`, because a yes changes the schedule: "take the cake to the
+    party" is not a drive, "take Thursday Soccer" is."""
+    request, title = _string(request).rstrip('.!? '), _string(title).rstrip('.!? ')
+    if not re.match(r'^(?:drive|take|cover|do|handle)\b', request, re.I):
+        return False
+    weekdays = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
+    days = re.findall(r'\b(?:' + '|'.join(weekdays) + r')\b', request.lower())
+    if days and start:
+        from services.double_booking import local_time
+        try:
+            if any(day != weekdays[local_time(start).weekday()] for day in days):
+                return False
+        except (ValueError, TypeError):
+            return False
+    if re.match(r'^take\s+(?:a ride|the carpool)\s+to\b', request, re.I):
+        return False
+    drive_words = r'\b(?:ride|drive|driving|pick[ -]?up|drop[ -]?off|school run|carpool)\b'
+    contains_title = bool(title and re.search(r'(?<!\w)' + re.escape(title) + r'(?!\w)', request, re.I))
+    if not contains_title and not re.search(drive_words, request, re.I):
+        return False
+    rest = re.sub(re.escape(title), ' ', request, flags=re.I) if contains_title else request
+    rest = re.sub(r'^(?:drive|take|cover|do|handle)\b', ' ', rest, flags=re.I)
+    rest = re.sub(drive_words, ' ', rest, flags=re.I)
+    rest = re.sub(r'\b(?:' + '|'.join(weekdays) + r")(?:['\u2019]s)?\b|\b(?:the|a|to|for|on|this|next)\b", ' ', rest, flags=re.I)
+    return not rest.strip()
+
+
+def request_to_drive(request, members=(), title=''):
+    """Does this task ask its recipient to drive, rather than carry an object?"""
+    text = _string(request)
+    names = [m.get('name') for m in members]
+    people = re.search(_people_drive_pattern(names), text, re.I)
+    if re.match(r'(?:bring|get)\b', text, re.I):
+        # "Bring cleats for the drive": a later driving word belongs to the errand.
+        return bool(people or re.search(r'\band\s+(?:then\s+)?driv(?:e|es|ing)\b|^get\s+ready\s+to\s+drive\b', text, re.I)
+                    or title and re.match(r'get\s+' + _people_pattern(names) + r'\s+to\s+' + _DAY_WORDS
+                                          + re.escape(title) + r'(?!\w)', text, re.I))
+    if re.search(r'\b(?:driv(?:e|es|ing)|carpool|school run)\b', text, re.I):
+        return True
+    if re.search(r'\b(?:cover|take|do|handle)(?:s|ing)?\b[^.;]*\b(?:ride|pickup|pick-up|pick up|drop-off|dropoff|drop off)\b', text, re.I):
+        return True
+    if text.lower() in ('pickup', 'pick-up', 'drop-off', 'ride'):
+        return True
+    if people:
+        return True
+    if not title:
+        return False
+    event = _DAY_WORDS + re.escape(title) + r'(?!\w)'
+    return bool(re.search(r'\bcover\s+' + event, text, re.I)
+                or re.search(r'\b(?:do|handle)\s+' + event + _DAY_TAIL, text, re.I)
+                or re.search(r'\btake\s+' + event + r'[.!? ]*$', text, re.I)
+                or re.search(r"\btake\s+(?:the\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:['\u2019]s)?\s+" + re.escape(title) + r'(?!\w)', text, re.I))
+
+
+_DAY_WORD = (r"(?:today|tomorrow|week|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:['\u2019]s)?)")
+_DAY_WORDS = r'(?:(?:the|a|this|next|on|' + _DAY_WORD + r')\s+)*'
+_DAY_TAIL = r'(?:\s+(?:on|this|next|(?:at\s+)?\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\b)?|' + _DAY_WORD + r'))*\s*[.!?]*\s*$'
+
+
+def _people_pattern(names, pronouns=True):
+    names = {_string(n) for n in names} - {''}
+    names |= {n.split()[0] for n in names}
+    named = '|'.join(re.escape(n) for n in sorted(names, key=len, reverse=True)) or r'(?!)'
+    person = r'(?:' + named + r")(?![\w'\u2019])"
+    return (r'(?:' + person + r'(?:\s+and\s+' + person + r')*|(?:(?:the|my|our|both|all)\s+)+(?:kids|boys|girls|children)'
+            r'|everyone|everybody|him|her' + (r'|them' if pronouns else '') + r')(?!\w)')
+
+
+def _people_drive_pattern(names):
+    people = _people_pattern(names)
+    return (r'\b(?:(?:picks?|drops?)\s+' + people + r'\s+(?:up|off)\b'
+            r'|(?:picks? up|drops? off)\s+' + people +
+            r'|(?:tak(?:e|es|ing)|brings?|gets?|collects?)\s+' + people + r'\s+(?:home|from)\b'
+            # "Bring them to school" is as likely the library books, and "get the
+            # kids to" goes on to bed, or to vote: see request_to_drive.
+            r'|(?:tak(?:e|es|ing)|brings?)\s+' + _people_pattern(names, False) + r'\s+to\b'
+            r'|gives?\s+' + people + r'\s+a\s+(?:ride|lift)\b)')
+
+
+def _names_a_drive(job, people, titles):
+    """Is the thing handed to somebody a drive or an event, rather than a chore?"""
+    job = _string(job)
+    if any(_string(t) and re.match(_DAY_WORDS + re.escape(_string(t)) + _DAY_TAIL, job, re.I) for t in titles):
+        return True
+    job = re.split(r'\s(?:before|after|for|from)\s', job, maxsplit=1, flags=re.I)[0].strip()
+    return bool(re.search(r'\b(?:driv(?:e|es|ing)|rides?|pick-?ups?|drop-?offs?|(?:school|car)\s*run|carpool)\b'
+                          r'|\bcover(?:s|ing)?\b|\b(?:pick up|drop off|driver duty)$'
+                          # "Find a driver" is not being one.
+                          r'|^(?:(?:be|as)\s+)?(?:(?:the|a|' + _DAY_WORD + r')\s+)*driver$', job, re.I)
+                or any(request_to_drive(job, [{'name': n} for n in people], t) for t in [*titles, '']))
+
+
+def drives_nobody(text, unavailable, people=(), titles=()) -> bool:
+    """True when the words make somebody in `unavailable` the DRIVER. Being
+    named is not enough: "ask Dana to drive Sam" has Sam in the back seat."""
+    text = _string(text)
+    everyone = [*unavailable, *people]
+    clauses = re.split(r'[.;]|\b(?:while|so|because|when|since|on days)\b', text, flags=re.I)
+    for value in unavailable:
+        if not _string(value):
+            continue
+        name = r'(?<!\w)' + re.escape(_string(value)) + r"(?![\w'\u2019])"
+        for clause in clauses:
+            match = re.search(name + r'\s+' + _DOES, clause, re.I)
+            if match:
+                task = clause[match.start():]
+                task = re.sub(name + r'\s+', '', task, count=1, flags=re.I)
+                task = re.sub(r'^(?:(?:to|can|could|should|will|would|might|may)\s+)?(?:also\s+)?', '', task, flags=re.I)
+                if re.match(r'cover(?:s|ing)?\b', task, re.I) or any(request_to_drive(task, [{'name': n} for n in everyone], title) for title in [*titles, '']):
+                    return True
+            # A chore is assigned in the same words, so look at what is handed over.
+            match = re.search(r'\b(?:assign|put)\s+' + name + r'\s+(?:to|on)\s+(.*)', clause, re.I)
+            if match and _names_a_drive(match.group(1), everyone, titles):
+                return True
+            match = re.search(r'(.*)\b(?:assign|give|hand|move|switch|swap)\s+(.*?)\s*\bto\s+' + name, clause, re.I)
+            if match and not re.search(r'\b(?:a ride (?:to|for)|a lift to)\s+' + name, clause, re.I):
+                before, job = match.groups()
+                if _names_a_drive(before if job.strip().lower() in ('it', 'that', 'this') else job, everyone, titles):
+                    return True
+    return False
+
+
+def _unavailable(members, rota):
+    allowed = {_string(d.get('name')).casefold() for d in rota}
+    allowed_first = {name.split()[0] for name in allowed if name}
+    names = [m.get('name') for m in members if not _person_driver(m, rota) and not m.get('system')]
+    names += [d.get('name') for d in storage.get_all_drivers()
+              if _string(d.get('id') or d.get('doc_id')) not in {r['driver_id'] for r in rota}]
+    out = set()
+    for value in names:
+        name = _string(value)
+        if not name or name.casefold() in allowed or name.casefold() in allowed_first:
+            continue
+        out.add(name)
+        first = name.split()[0]
+        if first.casefold() not in allowed_first:
+            out.add(first)
+    return sorted(out)
+
+
+def series_key(domain, refs, events, members) -> str | None:
+    """A weekly situation's stable series, local clock and people, not occurrence ids."""
+    from services.double_booking import local_time
+    cited = set(norm_refs(refs))
+    selected = [e for e in events if ref('e', e.get('id')) in cited]
+    if not selected:
+        return None
+    def normal(value):
+        return ' '.join(_string(value).casefold().split())
+    people = {normal(m.get('name')) for m in members
+              if normal(m.get('name')) in cited and not m.get('system')}
+    parts = set()
+    by_id = {_string(e.get('id')): e for e in events}
+    for e in selected:
+        ids = {str(c) for c in (e.get('calendar_ids') or [])}
+        for m in members:
+            if not m.get('system') and ids.intersection({str(m.get('id')), str(m.get('passenger_id')),
+                                                       *(str(c) for c in m.get('calendar_ids') or [])}):
+                people.add(normal(m.get('name')))
+        root_id = _string(e.get('original_event_id') or e.get('id')).split('_unrolled_')[0]
+        root_id = re.sub(r'_(?:dropoff|pickup)$', '', root_id)
+        root = by_id.get(root_id) or e
+        try:
+            dt = local_time(root.get('original_start') or root.get('start'))
+        except (ValueError, TypeError, OverflowError):
+            continue
+        title = _string(root.get('title'))
+        if root.get('event_type') in ('dropoff', 'pickup') or root.get('original_event_id'):
+            title = re.sub(r'^(?:dropoff|pickup):\s*', '', title, flags=re.I)
+        parts.add((normal(root.get('recurring_event_id') or e.get('recurring_event_id') or title),
+                   dt.weekday(), dt.strftime('%H:%M')))
+    if not parts:
+        return None
+    payload = [normal(domain), sorted(parts), sorted(people - {''})]
+    return hashlib.sha1(json.dumps(payload).encode()).hexdigest()
+
+
+def _matter(line, move=None):
+    move = move or {}
+    return 'drive' if (move.get('type') == 'assign' or (move.get('type') == 'ask' and move.get('drive') == '1')
+        or _DRIVING.search(_string(line)) or re.search(r'\b(?:drivers?|no ride|covered|uncovered|unassigned|nobody assigned|nobody is free|no one is free|some(?:one|body) to take)\b', _string(line), re.I)) else 'other'
+
+
+def _series_matches(item, row):
+    return bool(item.get('series') and item['series'] == row.get('series'))
+
+
+def _same_series(item, row):
+    return bool(_series_matches(item, row) and (
+        not row.get('matter') or item.get('matter') == row.get('matter')
+        or item.get('slug') == row.get('slug')
+        or ' '.join(_string(item.get('line')).casefold().split()) == ' '.join(_string(row.get('line')).casefold().split())))
+
+
+def _holds_series(item, row):
+    return bool(_series_matches(item, row)
+                and not (row.get('matter') == 'other' and item.get('matter') == 'drive'))
+
+
+def _snapshot_events(now):
+    events = access.shared_schedule_view(storage.get_cached_schedule(), access.HOUSE).get('events') or []
+    horizon = (now + datetime.timedelta(days=7)).date()
+    return [dict(e, title='Busy', description='') if e.get('visibility') in ('private', 'confidential') else e
+            for e in events if (dt := _event_dt(e.get('start'))) is not None
+            and now.date() <= dt.date() <= horizon][:120]
 
 
 def norm_refs(refs) -> list:
@@ -136,7 +419,7 @@ def held_back_today() -> dict:
     return {k: int(cur.get(k, 0)) for k in HELD_BACK_KINDS}
 
 
-def snapshot(now: datetime.datetime = None) -> str:
+def snapshot(now: datetime.datetime = None, events=None) -> str:
     """One compact text block of family state. Sections are independent:
     a provider that raises contributes nothing and never sinks the rest."""
     now = now or datetime.datetime.now()
@@ -153,7 +436,7 @@ def snapshot(now: datetime.datetime = None) -> str:
 
     def _calendar():
         sched = access.shared_schedule_view(storage.get_cached_schedule(), access.HOUSE)
-        events = sched.get('events') or []
+        calendar_events = _snapshot_events(now) if events is None else events
         assignments = dict(sched.get('assignments') or {})
         # Ghost assignments are outside hands covering a ride — merged the
         # way family_digest.py:64 does, so a covered event never reads as
@@ -167,7 +450,7 @@ def snapshot(now: datetime.datetime = None) -> str:
             for cid in (m.get('calendar_ids') or []):
                 cal_owner[str(cid)] = m.get('name') or str(cid)
         lines = []
-        for e in events:
+        for e in calendar_events:
             dt = _event_dt(e.get('start'))
             if dt is None or not (now.date() <= dt.date() <= horizon):
                 continue
@@ -283,6 +566,10 @@ def snapshot(now: datetime.datetime = None) -> str:
     section('FAMILY VITALS (against this family\'s own baseline — never '
             'another family, never another person)', _vitals)
     section('CALENDAR NEXT 7 DAYS', _calendar)
+    section('WHO CAN DRIVE', lambda: ', '.join(
+        next((m.get('name') for m in storage.get_all_members() if m.get('id') == d.get('member_id')), d['name'])
+        for d in coverage_options.rota())
+            + '\nNobody else may be given or asked to take a drive.')
     section('OPEN FINDINGS (already watched — do not repeat these)', _findings)
     section('FAMILY CHANNEL (spoken in the living room)', _family_chat)
     section('SHOPPING LISTS', _shopping)
@@ -307,7 +594,7 @@ _TS_NOISE = re.compile(r'\b\d{1,2}:\d{2}\b')
 # it is read — hashing those would make the skip never fire. Chat still
 # triggers thinks, but through noticings, which deep_think checks separately.
 _HASH_SECTIONS = ('CALENDAR NEXT 7 DAYS', 'OPEN FINDINGS', 'SHOPPING LISTS',
-                  'CARS', 'FAMILY VITALS', 'OPEN THREADS')
+                  'CARS', 'FAMILY VITALS', 'OPEN THREADS', 'WHO CAN DRIVE')
 
 
 def snapshot_hash(text: str) -> str:
@@ -361,6 +648,37 @@ def _agent_request(prompt: str, actor: dict) -> dict:
                                  propose_only=True, proven=False)
 
 
+def _refused_driver_card(card):
+    """A generated proposal must obey the same rota as a direct typed move."""
+    pid = card.get('proposal_id')
+    proposal = storage.get_action_proposal(pid) if pid else None
+    if not proposal or proposal.get('action_type') != 'reassign_driver':
+        return None
+    args = proposal.get('payload') or proposal.get('args') or {}
+    name = _string(args.get('driver_name')) if isinstance(args, dict) else ''
+    rota = coverage_options.rota()
+    driver = _person_driver(_person(name, storage.get_all_members(include_archived=True), rota), rota)
+    if driver:
+        if name != driver['name']:
+            fields = {'payload': {**args, 'driver_name': driver['name']}}
+            # The name may be written in full already, in lower case, or belong
+            # to the event ("Jordan's recital"), which keeps its own name.
+            said = '|'.join(re.escape(n) for n in (driver['name'], name if name != name.lower() else name.title()))
+            def reword(text):
+                return re.sub(r'(?<!\w)(?:' + said + r")(?![\w]|['\u2019]\w)", lambda _: driver['name'], text)
+            for key in ('title', 'summary'):
+                if isinstance(proposal.get(key), str) and name:
+                    fields[key] = reword(proposal[key])
+            storage.update_action_proposal(pid, fields)
+            # Keep any already prepared words aligned with the canonical payload.
+            for key in ('title', 'summary'):
+                if isinstance(card.get(key), str) and name:
+                    card[key] = reword(card[key])
+        return None
+    storage.update_action_proposal(pid, {'status': 'dismissed'})
+    return {'status': 'no_move', 'note': f'{name or "That person"} is not on the driving rota.'}
+
+
 def propose_fix(insight_id: str, actor: dict = None,
                 now: datetime.datetime = None) -> dict:
     """Ask the agent for ONE concrete move on an insight. Attaches
@@ -373,7 +691,7 @@ def propose_fix(insight_id: str, actor: dict = None,
         return {'status': 'not_found'}
     row = rows[0]
     existing = row.get('proposal_json') or {}
-    if existing.get('proposal_id'):
+    if existing.get('proposal_id') and (storage.get_action_proposal(existing['proposal_id']) or {}).get('status') not in ('dismissed', 'failed'):
         return {'status': 'proposed', 'proposal_id': existing['proposal_id'],
                 'summary': existing.get('summary') or ''}
     settings = storage.get_settings() or {}
@@ -396,6 +714,9 @@ def propose_fix(insight_id: str, actor: dict = None,
         logger.warning(f"[mind] propose_fix agent run failed: {e}")
         return {'status': 'error'}
     card = res.get('card') or {}
+    refused = _refused_driver_card(card)
+    if refused:
+        return refused
     if card.get('proposal_id'):
         pj = {'proposal_id': card['proposal_id'],
               'summary': card.get('title') or res.get('message') or 'proposed action'}
@@ -413,6 +734,7 @@ MAX_PLAN_STEPS = 5
 DEFAULT_STEP_DUE_DAYS = 3
 
 PLAN_SYSTEM = (
+    "Only names in WHO CAN DRIVE may be given or asked to take a drive. "
     "You are Argyle, a family home's mind, turning ONE observation into a "
     "short plan. Each step is exactly one of:\n"
     "- kind 'tool': one sentence a household assistant can do with its own "
@@ -436,7 +758,7 @@ PLAN_SYSTEM = (
 )
 
 
-def _parse_steps(raw, members, now: datetime.datetime) -> list:
+def _parse_steps(raw, members, now: datetime.datetime, titles=None) -> list:
     """Clamp what the model returned into the step shape every later tap
     trusts. Unknown kind becomes 'human' (a step that can never execute is
     the safe misread); a missing/bad due gets today+3 so no plan can sit
@@ -447,6 +769,10 @@ def _parse_steps(raw, members, now: datetime.datetime) -> list:
     day's cap already spent."""
     by_id = {str(m.get('id')): m for m in members}
     by_name = {(m.get('name') or '').strip().lower(): m for m in members}
+    # Archived people are not family here, but the model may still know a name.
+    rota = coverage_options.rota()
+    unavailable = _unavailable(storage.get_all_members(include_archived=True), rota)
+    titles = [*(titles or []), '']
     out = []
     for item in (raw or []):
         if len(out) >= MAX_PLAN_STEPS:
@@ -459,6 +785,11 @@ def _parse_steps(raw, members, now: datetime.datetime) -> list:
         kind = item.get('kind') if item.get('kind') in ('tool', 'human') else 'human'
         want = str(item.get('owner') or '').strip()
         m = by_id.get(want) or by_name.get(want.lower())
+        owner = {_string(want).casefold(), _string((m or {}).get('name')).casefold()} - {''}
+        if drives_nobody(text, unavailable, [n.get('name') for n in members], titles) or (
+                any(request_to_drive(text, members, title) for title in titles) and _STARTS_DRIVING.search(text)
+                and (not _person_driver(m, rota) if m else bool(owner & {n.casefold() for n in unavailable}))):
+            continue
         due = str(item.get('due') or '').strip()
         try:
             # Re-emit what parsed, so an ISO variant the model happened to
@@ -507,7 +838,8 @@ def make_plan(insight_id: str, actor: dict = None,
     if not isinstance(res, dict) or res.get('error'):
         logger.warning(f"[mind] make_plan failed: {res}")
         return {'status': 'error'}
-    steps = _parse_steps(res.get('steps'), members, now)
+    titles = [e.get('title') for e in _snapshot_events(now) if ref('e', e.get('id')) in norm_refs(row.get('refs'))]
+    steps = _parse_steps(res.get('steps'), members, now, titles)
     if not steps:
         return {'status': 'no_plan'}
     plan = {'created_ts': time.time(), 'steps': steps}
@@ -533,7 +865,9 @@ def bind_step(insight_id: str, step_id: str, actor: dict = None,
                 None)
     if not step or step.get('kind') != 'tool' or step.get('status') != 'open':
         return {'status': 'not_found'}
-    if (step.get('proposal_json') or {}).get('proposal_id'):
+    bound = (step.get('proposal_json') or {}).get('proposal_id')
+    # A proposal dismissed or failed elsewhere leads nowhere: line it up again.
+    if bound and (storage.get_action_proposal(bound) or {}).get('status') not in ('dismissed', 'failed'):
         return {'status': 'proposed', **step['proposal_json']}
     settings = storage.get_settings() or {}
     from services import model_pools as _mp
@@ -554,6 +888,9 @@ def bind_step(insight_id: str, step_id: str, actor: dict = None,
         logger.warning(f"[mind] bind_step agent run failed: {e}")
         return {'status': 'error'}
     card = res.get('card') or {}
+    refused = _refused_driver_card(card)
+    if refused:
+        return refused
     if card.get('proposal_id'):
         attach = {'proposal_id': card['proposal_id'],
                   'summary': (card.get('title') or res.get('message')
@@ -863,6 +1200,14 @@ PROMOTER_SYSTEM = (
 
 
 THINK_SYSTEM = (
+    "Only names in WHO CAN DRIVE may be given or asked to take a drive. "
+    "For ask moves include `drive: true|false`: true asks the person to drive that event, "
+    "requires an event tag, and the app writes the words; false uses request as the words. "
+    "Each insight may also include an optional typed `move`: "
+    "{{type: assign|ask|message|plan|discuss, person: name, event: '#e...', request: words, text: words, drive: true|false (ask only)}}. "
+    "assign puts this driver on this event; ask asks this person to do request; "
+    "message tells this person text; plan means several steps are needed; "
+    "discuss means a person has to decide first. approach is still required. "
     "You are Argyle, a family home's mind. Coded watchers already cover the "
     "mechanical things (the OPEN FINDINGS section) — never restate those. Your "
     "job is what only whole-picture judgment can see: cross-domain patterns, "
@@ -932,7 +1277,14 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
     # think finishes — a 90-180s LLM call later, time.time() would silently
     # skip every message that arrived mid-think.
     chat_cutoff = time.time()
-    text = snapshot(now)
+    try:
+        events = _snapshot_events(now)
+    except Exception:
+        events = []
+    text = snapshot(now, events=events)
+    members = storage.get_all_members(include_archived=True)
+    rota = coverage_options.rota()
+    unavailable = _unavailable(members, rota)
     h = snapshot_hash(text)
     fresh_noticings = storage.get_mind_noticings(consumed=False)
     if not force and h == storage.get_app_state('mind_last_snapshot_hash') \
@@ -971,6 +1323,22 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
             continue
         i = dict(i, refs=refs,
                  identity=insight_identity(i.get('category'), refs))
+        raw_move = i.get('move')
+        i['move'] = resolve_move(raw_move, events, members, rota)
+        drive_refused = (isinstance(raw_move, dict)
+                         and (_string(raw_move.get('type')) == 'assign'
+                              or (_string(raw_move.get('type')) == 'ask'
+                                  and (raw_move.get('drive') is True or request_to_drive(raw_move.get('request'), members,
+                                      next((e.get('title') for e in events if ref('e', e.get('id')) == raw_move.get('event')), '')))))
+                         and not _person_driver(_person(raw_move.get('person'), members, rota), rota))
+        if drive_refused:
+            i.update(approach='', move=None)
+        elif drives_nobody(i.get('approach'), unavailable, [m.get('name') for m in members], [e.get('title') for e in events]):
+            i['approach'] = ''
+        i['series'] = series_key(i.get('domain'), refs, events, members)
+        i['matter'] = _matter(i.get('line'), i.get('move'))
+        if any(_same_series(i, old) for old in desired):
+            continue
         desired.append(i)
     _record_held_back(held)
     desired = desired[:max_n]
@@ -999,7 +1367,8 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
         # into a silent dismiss. It rejoins the reconcile when it wakes.
         if (row.get('snoozed_until') or 0) > time.time():
             continue
-        if row_identity(row) not in desired_ids:
+        if (not any(_same_series(i, row) for i in desired) if row.get('series')
+                else row_identity(row) not in desired_ids):
             storage.update_mind_insight(row['id'], {
                 'state': 'retired', 'outcome': 'expired',
                 'resolved_ts': time.time()})
@@ -1007,12 +1376,39 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
     # said no, and it stays no whatever the model calls it next time. Acted
     # and expired ones may return: the situation being back is exactly what
     # the lane should say. Legacy dismissals (no identity) hold by slug.
-    dismissed_ids = {row_identity(r)
-                     for r in storage.get_mind_insights(state='retired')
-                     if r.get('outcome') == 'dismissed'}
     for item in desired:
-        existing = storage.get_mind_insight_by_identity(item['identity'])
+        rows = storage.get_mind_insights()
+        series = item.get('series')
+        def same(r):
+            if r.get('series'):
+                held = r.get('outcome') == 'dismissed' or (r.get('snoozed_until') or 0) > time.time()
+                return _holds_series(item, r) if held else _same_series(item, r)
+            # Legacy event tags were just the calendar prefix and meant nothing.
+            # Preserve those dismissals by slug until a real series is known.
+            if (r.get('outcome') == 'dismissed' or r.get('state') == 'in_hand' or (r.get('snoozed_until') or 0) > time.time()) and any(str(x).startswith('#e') for x in r.get('refs') or []):
+                return r.get('slug') == item['slug']
+            return row_identity(r) in (item['identity'], f"slug:{item['slug']}")
+        matching = [r for r in rows if same(r)]
+        suppressed = [r for r in matching if r.get('outcome') == 'dismissed'
+                      or (r.get('state') in ('active', 'in_hand')
+                          and (r.get('snoozed_until') or 0) > time.time())]
+        if suppressed:
+            for r in suppressed:
+                if r.get('outcome') == 'dismissed':
+                    storage.update_mind_insight(r['id'], {'held_ts': time.time()})
+            # A held drive also keeps NEW rows of its series away. Another matter
+            # already on screen beside it is still current, so it is kept up to date.
+            matching = [r for r in matching if r not in suppressed]
+            if any(not r.get('series') or _same_series(item, r) for r in suppressed) or not any(
+                    r.get('series') and r['state'] in ('active', 'in_hand') for r in matching):
+                continue
+        live = [r for r in matching if r['state'] in ('active', 'in_hand')]
+        live.sort(key=lambda r: not any(s.get('status') == 'open' for s in (r.get('plan_json') or {}).get('steps') or []))
+        existing = (live or matching or [None])[0]
+        for twin in live[1:]:
+            storage.update_mind_insight(twin['id'], {'state': 'retired', 'outcome': 'expired', 'resolved_ts': time.time()})
         fields = {'slug': item['slug'], 'identity': item['identity'],
+                  'series': series, 'matter': item['matter'], 'move': item.get('move'),
                   'refs': item['refs'],
                   'line': item['line'], 'detail': item.get('detail') or '',
                   'domain': item.get('domain') or '',
@@ -1027,10 +1423,13 @@ def deep_think(now: datetime.datetime = None, force: bool = False) -> dict:
             except (ValueError, TypeError) as exc:
                 logger.info('[mind] Dropped invalid insight card: %s', exc)
         if existing and existing['state'] in ('active', 'in_hand'):
+            old_refs = {r for r in existing.get('refs') or [] if str(r).startswith('#e')}
+            new_refs = {r for r in item['refs'] if str(r).startswith('#e')}
+            if old_refs and new_refs and old_refs.isdisjoint(new_refs):
+                if any(s.get('status') == 'open' for s in (existing.get('plan_json') or {}).get('steps') or []):
+                    continue
+                fields.update(plan_json=None, proposal_json=None, state='active')
             storage.update_mind_insight(existing['id'], fields)
-        elif item['identity'] in dismissed_ids \
-                or f"slug:{item['slug']}" in dismissed_ids:
-            pass  # a dismissed identity is never resurrected
         elif existing:
             # acted/expired slug returning: revive the SAME row (slugs stay
             # unique) as a fresh observation — and FRESH means the last life's

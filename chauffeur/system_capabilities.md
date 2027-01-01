@@ -1,6 +1,21 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1275 (2027-01-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1276 (2027-01-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1276 (2027-01-01, Python and node tests; manager run in Chrome on demo data through a real think with a faked model answer and the real routes; NOT device-verified): suggestions name only real drivers, buttons say what they do, and a dismissed weekly insight stays away.**
+
+Design `docs/design/double-booked.md`, sections 4 to 6.
+
+- **Who can drive.** `coverage_options.rota()` is the one list: driving profile on, person not disabled or archived. The Mind's snapshot and planner carry it as WHO CAN DRIVE. Code checks it too: a move, a suggestion, a plan step or a prepared proposal that would have anybody else drive is dropped. A child named as the passenger does not count.
+- **Typed moves.** An insight may carry a `move`: assign, ask, message, plan or discuss. `mind.resolve_move` ties it to one person and one exact event, and it is checked again when the card is drawn and when it is tapped. An ask says whether it is a request to drive (`drive`). The app writes the words of a drive ask itself ("take Thursday Soccer"), so the button, the message and what a yes does always agree.
+- **Buttons say what they do** (`services/action_effects.py`). The label and the small line under it are written by code from what will run, never by the model. They show on Argyle's suggestions, schedule alerts, chat proposal cards and the Study. "Assign Dana to Thursday Soccer: Changes the schedule now. Nobody is asked first." A changed drive today or tomorrow still sends the usual "Schedule Updated" notice. If the move changed after the card was drawn, nothing runs and the card shows the new button.
+- **Assign** goes to the exact event, not the nearest name. **Ask** opens the choice of how to ask; a yes assigns that event only for a drive ask, so a yes to "pick up the cake for Soccer" changes nothing. An alert's Assign button carries the exact event too. When two events share a title that day, the button shows the time, and an assign by name asks which one. **Message** shows the words first and sends them from the person who tapped; only a tap can send it, never words said to Argyle. **Talk it over** opens the Argyle chat about that insight and changes nothing; it is on the phone only.
+- **Dismissed stays dismissed.** Dismissing or snoozing holds for the same recurring events, weekday and time, people and domain, whatever words come next week. One exception: dismissing something else about an event never silences a drive problem with it. Another suggestion already on screen beside the dismissed one stays and keeps up to date. A checklist somebody is working on keeps its own words when next week's copy arrives. It may speak again when the event moves to another day or time.
+- **Event tags.** Each event in the Mind's snapshot has its own tag. Before, all events on one calendar shared one.
+- **Limits.** Insights dismissed, snoozed or in hand from before this version are matched by their old label, so one may come back once. The check for a wrong driver in free text reads common phrasings, not every possible sentence; the typed move and the assign action are exact.
+- **Also fixed.** Argyle can settle a double-booking that crosses midnight from the later event's day. A split event whose legs both have drivers no longer says it awaits an answer.
+- **Demo:** opt-in shot `button-effects`, invented data.
+- **Tests:** `test_action_effects.py`, `test_button_effects.py`, `test_mind_moves.py`, `test_mind_series.py`.
 
 **v2.499.1275 (2027-01-01, Python and node tests, a stand-in Home Assistant, manager look in Chrome on demo data; NOT run on a real house, a real logbook or a real phone): Argyle offers to take over habits, and its checks can use the family's drives.**
 

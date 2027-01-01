@@ -2309,7 +2309,7 @@
         function pieceSheetCtx(s) {
             return { apiBase, canWrite: ['parent', 'adult'].includes(currentMemberRole()), readOnly: false,
                      memberId: selectedMemberId, lookup: () => s, onChange: () => refreshPieceSheet(),
-                     navigate: phoneOpenRecord };
+                     openChat: pwaOrbAllowed() ? () => pwaOpenArgyle() : undefined, navigate: phoneOpenRecord };
         }
         // Where a record opens on the phone (one-list spec §5): its piece
         // sheet, the Projects view, or the kind's own phone home; never an
@@ -4019,7 +4019,7 @@
             const canWrite = ['parent', 'adult'].includes(currentMemberRole());
             wrap.innerHTML = '<div class="text-xs font-black uppercase tracking-widest text-violet-400 px-1">Needs you</div><div id="mind-lane" class="space-y-2"></div>';
             window.Situations.render(document.getElementById('mind-lane'), mindSituations, {
-                apiBase, canWrite, readOnly: false, memberId: selectedMemberId, onChange: (verb) => { fetchMind(); if (verb === 'go_to') fetchSchedule(false, true); }, navigate: phoneOpenRecord });
+                apiBase, canWrite, readOnly: false, memberId: selectedMemberId, onChange: (verb) => { fetchMind(); if (verb === 'go_to') fetchSchedule(false, true); }, openChat: pwaOrbAllowed() ? () => pwaOpenArgyle() : undefined, navigate: phoneOpenRecord });
         }
 
         let proposalsData = [];
@@ -6133,8 +6133,8 @@
             const mayChoose = card.action_type !== 'choose_double_booking'
                 || (window.DoubleBooking && DoubleBooking.canAnswer(currentMemberRole()));
             if (card.status === 'proposed' && (card.actions || []).length && mayChoose) {
-                footer = `<div class="flex gap-2 mt-2">` + card.actions.map(a =>
-                    `<button data-proposal-id="${mfEscape(card.proposal_id)}" data-proposal-act="${mfEscape(a.act)}" onclick="actOnProposal(this.dataset.proposalId,this.dataset.proposalAct)" class="px-3 py-1 rounded-lg text-xs font-semibold ${a.style === 'primary' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-200'}">${mfEscape(a.label)}</button>`
+                footer = `<div class="flex flex-wrap gap-2 mt-2">` + card.actions.map(a =>
+                    `<button data-proposal-id="${mfEscape(card.proposal_id)}" data-proposal-act="${mfEscape(a.act)}" onclick="actOnProposal(this.dataset.proposalId,this.dataset.proposalAct)" style="max-width:100%;white-space:normal;overflow-wrap:anywhere" class="px-3 py-1 rounded-lg text-xs font-semibold ${a.style === 'primary' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-200'}">${mfEscape(a.label)}</button>`
                 ).join('') + `</div>`;
             } else if (!mayChoose && card.status === 'proposed') {
                 footer = (card.actions || []).filter(a => a.act.startsWith('choose:'))
@@ -6149,6 +6149,7 @@
             return `<div class="mt-1 px-3 py-2 rounded-xl bg-gray-900 border border-gray-700">
                 ${badge}
                 <div class="text-xs text-gray-200 font-medium">${mfEscape(card.title || '')}</div>
+                ${card.effect && card.status === 'proposed' && mayChoose ? `<div class="text-xs text-gray-400 mt-1">${mfEscape(card.effect)}</div>` : ''}
                 ${footer}
             </div>`;
         }
@@ -7916,7 +7917,7 @@
                 + '<div id="house-threads-lane" class="space-y-2"></div>';
             window.Situations.render(document.getElementById('house-threads-lane'), houseThreads, {
                 apiBase, canWrite: canNote, readOnly: false, memberId: selectedMemberId, onChange: fetchHouseThreads,
-                navigate: phoneOpenRecord, extraHtml: (s) => houseThreadExtras(s, canNote) });
+                openChat: pwaOrbAllowed() ? () => pwaOpenArgyle() : undefined, navigate: phoneOpenRecord, extraHtml: (s) => houseThreadExtras(s, canNote) });
             wrap.threadSignature = signature;
         }
 

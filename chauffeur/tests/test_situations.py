@@ -73,17 +73,18 @@ def scenario_finding_with_a_free_driver_offers_assign_first():
 def scenario_insight_options_follow_the_plan_stages():
     _reset()
     iid = storage.add_mind_insight({'slug': 's', 'line': 'Tue and Thu collide', 'category': 'overload',
-                                    'approach': 'ask Sarah to take Thursday', 'identity': 'overload:x',
+                                    'approach': 'ask Dana to take Thursday', 'identity': 'overload:x',
                                     'refs': ['kate']})
     s = situations.view('insight', iid, viewer={'id': 'mom', 'role': 'parent'})
-    check(s['next_step']['verb'] == 'plan' and 'ask Sarah' in s['next_step']['label'],
-          f"before a plan the next step is to plan, labelled with the approach: {s['next_step']}")
+    check(s['next_step']['verb'] == 'plan' and s['next_step']['label'] == 'Make a plan' and s['suggestion'] == 'ask Dana to take Thursday',
+          f"before a plan the next step is to plan; the approach is a suggestion: {s['next_step']}")
+    pid = storage.add_action_proposal({'action_type': 'create_event', 'summary': 'Move dentist', 'payload': {'title': 'Dentist'}})
     storage.update_mind_insight(iid, {'state': 'in_hand', 'plan_json': {'steps': [
-        {'id': 'st1', 'kind': 'tool', 'text': 'Ask Sarah', 'status': 'open', 'proposal_json': None},
+        {'id': 'st1', 'kind': 'tool', 'text': 'Ask Dana', 'status': 'open', 'proposal_json': None},
         {'id': 'st2', 'kind': 'human', 'text': 'Call the coach', 'status': 'open',
          'owner_member_id': 'mom', 'owner_name': 'Mom', 'due': '2026-10-12'},
         {'id': 'st3', 'kind': 'tool', 'text': 'Move dentist', 'status': 'open',
-         'proposal_json': {'proposal_id': 'p1', 'summary': 'Move dentist'}}]}})
+         'proposal_json': {'proposal_id': pid, 'summary': 'Move dentist'}}]}})
     s = situations.view('insight', iid, viewer={'id': 'mom', 'role': 'parent'})
     by_verb = {o['verb']: o for o in s['options']}
     check(s['next_step']['verb'] == 'prepare' and s['next_step']['payload']['step_id'] == 'st1',

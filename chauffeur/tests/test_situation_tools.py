@@ -36,8 +36,8 @@ def scenario_parity_both_ways():
     decl = {t['name'] for t in tools.get_available_tools()}
     check(set(SIX) <= decl, f"all six tools declared, missing {set(SIX) - decl}")
     verb_param = next(t for t in tools.get_available_tools() if t['name'] == 'act_on_situation')['parameters']['properties']['verb']
-    check(set(verb_param.get('enum') or []) == situations.VERBS - {'ask'},
-          "act_on_situation's verb enum is the closed set minus ask (start_ask is ask)")
+    check(set(verb_param.get('enum') or []) == situations.VERBS - {'ask', 'discuss', 'message', 'submit', 'verify'},
+          "act_on_situation's verb enum is the closed set minus ask (start_ask is ask), discuss (already talking) and what only a tap may do")
     for name in SIX:
         check(name in tools.TOOL_HANDLERS and name in tools.TOOL_SCHEMAS, f"{name} is in the registry")
 

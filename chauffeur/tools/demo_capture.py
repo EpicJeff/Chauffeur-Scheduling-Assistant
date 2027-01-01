@@ -130,7 +130,7 @@ YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
 OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
 OPT_IN_SHOTS += ('twin-street-editor',)
 OPT_IN_SHOTS += ('twin-cooked-viewer',)
-OPT_IN_SHOTS += ('double-booked',)
+OPT_IN_SHOTS += ('double-booked', 'button-effects')
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -383,6 +383,7 @@ SURFACE_LABELS['twin-reference-slope'] = 'stepped lawn wall and raised pool pati
 SURFACE_LABELS['twin-reference-slope-overview'] = 'reference slope and pool patio overview'
 SURFACE_LABELS.update({'twin-stairs-wallfit': 'stair wall rail through the floor band', 'twin-stairs-wallfit-up': 'trimmed stair opening from below'})
 SURFACE_LABELS.update({'twin-stairs-band-up': 'closed ceiling-to-slab band from below', 'twin-stairs-auto': 'Auto stair fitted between hall walls'})
+SURFACE_LABELS['button-effects'] = 'Buttons and their effects on a narrow phone'
 SURFACE_LABELS.update({'double-booked':'Double-booked question', 'double-booked-phone':'Double-booked on phone', 'double-booked-dashboard':'Double-booked on dashboard'})
 # Islands stand at plan (12, -16) and (20, -16) ft; the close pose sits between their end faces.
 ALPHA_STONE_FOCUS_CAMERA = dict(position=[4.88, 1.8, 8.8], target=[4.88, .45, 4.88])
@@ -599,6 +600,7 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Your Demo dinner out options are ready';
   if (shot === 'argyle-home-family-week') ready = seen('#pwa-home .ah-card-host .ah-summary-days[data-scope="family"] .ah-days-block');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
+  if (shot === 'button-effects') ready = seen('[data-id="demo-button-effects"]');
   if (shot === 'double-booked-phone') ready = seen('#em-double-booking [data-db-key]');
   if (shot === 'double-booked-dashboard') ready = seen('#view-double-booking [data-db-key]');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
@@ -3126,6 +3128,21 @@ def _capture_pages(served, data, token, out, shots):
             if name in shots:
                 setup_page(desktop)
                 _capture_fireplace_model(desktop, name, save, goto_surface)
+        if 'button-effects' in shots:
+            from tools.demo_seed import button_effects_sample
+            with desktop.context.browser.new_context(viewport=dict(width=360, height=844),
+                    device_scale_factor=2, is_mobile=True, has_touch=True,
+                    reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
+                page = phone.new_page()
+                setup_page(page, view='family')
+                goto_retry(page, served.url('app'))
+                page.wait_for_function("() => !!window.Situations && !!document.querySelector('#pwa-home')")
+                page.evaluate("""sample => {
+                    const host = document.querySelector('#pwa-home');
+                    host.replaceChildren(); host.style.display = 'block';
+                    window.Situations.render(host, [sample], {canWrite:true, openChat:()=>{}});
+                }""", button_effects_sample())
+                save(page, 'button-effects')
         if 'double-booked' in shots:
             from tools.demo_seed import double_booked_schedule
             question_schedule = double_booked_schedule(data['schedule'])

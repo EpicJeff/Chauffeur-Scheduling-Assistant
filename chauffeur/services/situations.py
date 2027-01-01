@@ -9,6 +9,7 @@ Boundaries (same as the Mind's, enforced by tests on this file's source):
 never import a DM accessor, never read gift records.
 """
 from services import access
+import hashlib
 import contextvars
 import functools
 from contextlib import ExitStack
@@ -19,7 +20,7 @@ import threading
 import time
 from typing import List, Optional
 
-from services import storage, deletion
+from services import storage, deletion, action_effects
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ MISSION_HISTORY_CAP = 60      # the terminal rows /api/missions/admin ships; the
 VERBS = frozenset({'go_to', 'assign', 'ask', 'plan', 'prepare', 'do', 'done', 'skip',
                    'research', 'draft', 'advance', 'answer', 'close', 'snooze',
                    'dismiss', 'own', 'unread', 'release', 'submit', 'verify', 'subject',
-                   'approve_plan', 'run_stage'})
+                   'approve_plan', 'run_stage', 'message', 'discuss'})
 WRITE_ROLES = ('parent', 'adult')
 # Situation ownership ("I'll handle it myself") lives in its own fields: a
 # thread row already uses owner_member_id for who CARRIES the thread.
@@ -36,11 +37,16 @@ OWNER = 'sit_owner_member_id'
 OWNED_AT = 'sit_owned_at'
 
 
-def _opt(verb: str, label: str, payload: dict = None, key: str = '') -> dict:
+def _opt(verb: str, label: str, payload: dict = None, key: str = '', effect: str = None, detail: str = None) -> dict:
     """An option whose id is derived from what it does, so a stale id from an
     earlier view cannot be mistaken for a current one."""
-    return {'id': f"{verb}:{key}" if key else verb, 'label': label,
-            'verb': verb, 'payload': dict(payload or {})}
+    out = {'id': f"{verb}:{key}" if key else verb, 'label': label,
+           'verb': verb, 'payload': dict(payload or {})}
+    if effect is not None:
+        out['effect'] = effect
+    if detail is not None:
+        out['detail'] = detail
+    return out
 
 
 # --- loading ---------------------------------------------------------------
@@ -117,6 +123,29 @@ def _tail(kind: str, row: dict) -> list:
     return out
 
 
+def _event_words(title, start):
+    """Local weekday, and a clock when the day's title alone is ambiguous."""
+    from services.double_booking import local_time
+    try:
+        dt = local_time(start)
+    except (ValueError, TypeError):
+        return title or ''
+    starts = set()
+    for e in (access.cached_schedule() or {}).get('events', []):
+        if e.get('title') != title:
+            continue
+        try:
+            other = local_time(e.get('start'))
+            if other.date() == dt.date():
+                starts.add(other)
+        except (ValueError, TypeError):
+            pass
+    when = dt.strftime('%A')
+    if len(starts) > 1:
+        when += ' ' + dt.strftime('%I:%M %p').lstrip('0')
+    return when + ' ' + (title or '')
+
+
 def _options_finding(row: dict) -> list:
     out = []
     if row.get('kind') == 'double_booked':
@@ -124,7 +153,7 @@ def _options_finding(row: dict) -> list:
                        if r['key'] == row.get('subject_id') and r['state'] == 'open'), None)
         if record:
             for o in record['options']:
-                out.append(_opt('go_to', 'Going to ' + o['title'],
+                out.append(_word_option('go_to', action_effects.describe('choose', {'thing': o['title']}),
                                 {'key': record['key'], 'event_id': o['event_id']}, o['event_id']))
     if row.get('kind') == 'unassigned' and row.get('subject_id'):
         ev = _cached_event(row['subject_id'])
@@ -137,14 +166,17 @@ def _options_finding(row: dict) -> list:
                 rung = {}
             title = ev.get('title') or 'the ride'
             start = _parse(ev.get('start'))
-            when = start.strftime('%A %I:%M %p').replace(' 0', ' ') if start else ''
+            from services.double_booking import local_time
+            when = local_time(ev['start']).strftime('%A %I:%M %p').replace(' 0', ' ') if start else ''
             what = f"drive {title}{' ' + when if when else ''}"
             fp = f"{row['subject_id']}|{start.timestamp() if start else ''}"
             for a in rung.get('actions') or []:
                 if a.get('action_type') == 'reassign_driver':
-                    out.append(_opt('assign', a['label'], a['payload'], a['payload'].get('driver_name', '')))
+                    payload = {**a['payload'], 'event_id': row['subject_id'],
+                               'driver_id': (rung.get('driver') or {}).get('id'), 'event_start': ev.get('start')}
+                    out.append(_word_option('assign', action_effects.describe('assign', {'person': payload.get('driver_name'), 'thing': _event_words(title, ev.get('start'))}), payload, payload.get('driver_name', '')))
                 elif a.get('action_type') == 'ask_outside_hand' and a['payload'].get('contact_id'):
-                    out.append(_opt('ask', a['label'], {
+                    out.append(_word_option('ask', action_effects.describe('ask_pick', {'person': a['payload'].get('contact_name'), 'request': what}), {
                         'to': {'name': a['payload'].get('contact_name', ''),
                                'contact_id': a['payload']['contact_id']},
                         'what': what,
@@ -155,7 +187,7 @@ def _options_finding(row: dict) -> list:
                                                 'event_date': start.date().isoformat() if start else ''},
                                     'fingerprint': fp}}, a['payload']['contact_id']))
             # Asking somebody new is always possible, whatever the ladder said.
-            out.append(_opt('ask', 'Ask someone', {
+            out.append(_word_option('ask', action_effects.describe('ask_pick'), {
                 'to': {}, 'what': what,
                 'unlocks': {'action_type': 'assist_assignment',
                             'payload': {'event_id': row['subject_id'], 'event_title': title,
@@ -164,34 +196,102 @@ def _options_finding(row: dict) -> list:
     elif row.get('proposal_id'):
         prop = storage.get_action_proposal(row['proposal_id'])
         if prop and prop.get('status') == 'proposed':
-            out.append(_opt('do', prop.get('summary') or 'Approve', {'proposal_id': prop['id']}, prop['id']))
+            out.append(_proposal_option(prop['id']))
     return out + _tail('finding', row)
+
+
+def _word_option(verb, words, payload=None, key='', detail=None):
+    return _opt(verb, words['label'], payload, key, effect=words['effect'], detail=detail)
+
+
+def _proposal_option(pid, payload=None, key='', detail=None):
+    from services import chat_actions
+    prop = (storage.get_action_proposal(pid) if pid else None) or {}
+    if prop.get('status') != 'proposed':
+        return None
+    words = chat_actions.describe_proposal(prop.get('action_type'), prop.get('payload'))
+    if words['kind'] == 'run' or words['label'] == action_effects.describe(prop.get('action_type'))['label']:
+        words['label'] = prop.get('summary') or 'Approve'
+    summary = prop.get('summary') or ''
+    if detail:
+        detail = detail + (' · ' + summary if summary and summary != detail else '')
+    elif summary != words['label']:
+        detail = summary
+    return _word_option('do', words, {**(payload or {}), 'proposal_id': pid}, key or pid, detail=detail)
+
+
+def _current_move(row):
+    from services import mind, coverage_options
+    move = row.get('move') or {}
+    event = _cached_event(move.get('event_id')) if move.get('event_id') else None
+    if move.get('event_id') and (not event or str(event.get('start')) != move.get('event_start')):
+        return None
+    raw = {'type': move.get('type'), 'person': move.get('person_id') or move.get('driver_id'),
+           'event': mind.ref('e', move['event_id']) if event else '',
+           'request': move.get('request'), 'text': move.get('text')}
+    if 'drive' in move:
+        raw['drive'] = move['drive'] == '1'
+    resolved = mind.resolve_move(raw, [event] if event else [], storage.get_all_members(), coverage_options.rota())
+    if resolved and resolved.get('driver_id') and move.get('driver_id') and resolved['driver_id'] != move['driver_id']:
+        return None
+    return resolved
 
 
 def _options_insight(row: dict) -> list:
     out = []
     steps = ((row.get('plan_json') or {}).get('steps') or [])
     if not steps:
-        prop = row.get('proposal_json') or {}
-        if prop.get('proposal_id'):
-            out.append(_opt('do', prop.get('summary') or 'Approve', {'proposal_id': prop['proposal_id']},
-                            prop['proposal_id']))
+        # A proposal dismissed elsewhere is no longer a way forward.
+        option = _proposal_option((row.get('proposal_json') or {}).get('proposal_id'))
+        if option:
+            out.append(option)
         else:
-            approach = (row.get('approach') or '').strip()
-            out.append(_opt('plan', f"Plan: {approach}" if approach else 'Make a plan'))
-    for s in steps:
-        if s.get('status') != 'open':
+            move = _current_move(row) or {}
+            kind = move.get('type')
+            start = _parse(move.get('event_start'))
+            thing = _event_words(move.get('event_title'), move.get('event_start'))
+            targets = {'person': move.get('person_name'), 'thing': thing,
+                       'request': ('take ' + thing) if kind == 'assign' or move.get('drive') == '1' else (move.get('request') or ('take ' + thing))}
+            token = hashlib.sha256(json.dumps(move, sort_keys=True).encode()).hexdigest()[:12]
+            key = f"{move.get('driver_id') or move.get('person_id')}:{token}"
+            exact = {k: move[k] for k in ('event_id', 'event_start', 'driver_id') if move.get(k)}
+            if kind == 'assign':
+                out.append(_word_option('assign', action_effects.describe('assign', targets), exact, key))
+            if kind in ('assign', 'ask') and move.get('person_id'):
+                from services import asks, mind
+                unlocks = ({'action_type': 'reassign_driver', 'payload': exact,
+                            'fingerprint': asks.fingerprint_for_event(move['event_id'])}
+                           if move.get('event_id') and move.get('driver_id') and (kind == 'assign' or move.get('drive') == '1') else None)
+                out.append(_word_option('ask', action_effects.describe('ask_pick', targets),
+                            {'to': {'member_id': move['person_id'], 'name': move['person_name']},
+                             'what': targets['request'], 'unlocks': unlocks}, key))
+            elif kind == 'message':
+                out.append(_word_option('message', action_effects.describe('message', targets),
+                            {'person_id': move['person_id'], 'text': move['text']}, key))
+            out.append(_word_option('plan', action_effects.describe('plan')))
+        # When a person has to decide first, talking it over is the move.
+        talk = _word_option('discuss', action_effects.describe('discuss'))
+        out.insert(0 if not option and kind == 'discuss' else len(out), talk)
+    for step in steps:
+        if step.get('status') != 'open':
             continue
-        bound = (s.get('proposal_json') or {}).get('proposal_id')
-        if s.get('kind') == 'tool' and not bound:
-            out.append(_opt('prepare', s.get('text') or 'Line it up', {'step_id': s['id']}, s['id']))
-        elif s.get('kind') == 'tool':
-            out.append(_opt('do', s.get('text') or 'Approve', {'step_id': s['id'], 'proposal_id': bound}, s['id']))
+        bound = (step.get('proposal_json') or {}).get('proposal_id')
+        if step.get('kind') == 'tool' and not bound:
+            out.append(_word_option('prepare', action_effects.describe('prepare'),
+                        {'step_id': step['id']}, step['id'], detail=step.get('text') or ''))
+        elif step.get('kind') == 'tool':
+            option = _proposal_option(bound, {'step_id': step['id']}, f"{step['id']}:{bound}", detail=step.get('text'))
+            prop = storage.get_action_proposal(bound)
+            if prop and prop.get('status') not in ('proposed', 'dismissed', 'failed'):
+                out.append(_opt('done', step.get('text') or 'Done', {'step_id': step['id']}, step['id']))
+            else:
+                out.append(option or _word_option('prepare', action_effects.describe('prepare'),
+                                                  {'step_id': step['id']}, step['id'], detail=step.get('text') or ''))
         else:
-            out.append(_opt('done', s.get('text') or 'Done', {'step_id': s['id']}, s['id']))
-    for s in steps:
-        if s.get('status') == 'open':
-            out.append(_opt('skip', f"Skip: {s.get('text') or ''}".strip(), {'step_id': s['id']}, s['id']))
+            out.append(_opt('done', step.get('text') or 'Done', {'step_id': step['id']}, step['id']))
+    for step in steps:
+        if step.get('status') == 'open':
+            out.append(_opt('skip', f"Skip: {step.get('text') or ''}".strip(), {'step_id': step['id']}, step['id']))
     return out + _tail('insight', row)
 
 
@@ -611,6 +711,17 @@ def option_action(kind, row, verb, option_id):
     return verb
 
 
+def insight_options_for_viewer(opts, viewer):
+    hidden = {'message'}
+    if viewer is not None and not access.is_house(viewer) and not _can_write(viewer):
+        hidden.update(('ask', 'assign'))
+    elif viewer and viewer.get('id') and _can_write(viewer):
+        hidden.discard('message')
+    return [o for o in opts if o['verb'] not in hidden
+            and (not viewer or not viewer.get('id') or viewer['id'] not in
+                 (o['payload'].get('person_id'), (o['payload'].get('to') or {}).get('member_id')))]
+
+
 def view(kind: str, sid: str, viewer: Optional[dict] = None, *, mission: Optional[dict] = None,
          row: Optional[dict] = None) -> Optional[dict]:
     """Render for a viewer, or a trusted engine's explicit mission authority."""
@@ -650,6 +761,9 @@ def view(kind: str, sid: str, viewer: Optional[dict] = None, *, mission: Optiona
         # quote the hidden plan or the project the keeper cannot see.
         row = thread_keeper_view(row)
     opts = options_for(kind, row)
+    if kind == 'insight':
+        # Nobody is offered a message or a question to themselves.
+        opts = insight_options_for_viewer(opts, viewer)
     if keeper and kind == 'mission':
         from services import missions
         # Redacting a proposed plan removes its option builder's state. Keep
@@ -687,6 +801,7 @@ def view(kind: str, sid: str, viewer: Optional[dict] = None, *, mission: Optiona
              'thread': row.get('title'), 'mission': row.get('goal')}[kind] or ''
     out = {
         'kind': kind, 'id': sid, 'title': title,
+        **({'suggestion': row.get('approach') or ''} if kind == 'insight' else {}),
         'subject': None if keeper else subject_view(kind, row, viewer),
         'state': _state(kind, row), 'since': _since(kind, row),
         'people': _people(kind, row),
@@ -935,6 +1050,8 @@ def act(kind: str, sid: str, verb: str, option_id: str = None, payload: dict = N
         # reading-built "Confirm with …" arrives with its next_action set).
         p.update({k: v for k, v in free.items()
                   if k in ('text', 'next_action', 'next_action_at', 'note') and v not in (None, '')})
+    if verb == 'message':
+        p['text'] = str(free.get('text') or '').strip()[:1000]
     if verb == 'snooze' and isinstance(free.get('days'), int):
         p['days'] = max(1, min(60, free['days']))
     if verb == 'subject':
@@ -952,7 +1069,7 @@ def act(kind: str, sid: str, verb: str, option_id: str = None, payload: dict = N
         else:
             ask_id = bits[1] if len(bits) >= 3 else None
         missions.settle_ask_cards(sid, ask_id, 'Answered' if verb == 'answer' else opt['label'])
-    if verb != 'subject' and res.get('status') in ('success', 'proposed', 'planned'):
+    if verb not in ('subject', 'discuss') and res.get('status') in ('success', 'proposed', 'planned'):
         bump_rev(kind, sid)
         request_refresh(kind, sid)
     return res
@@ -1025,9 +1142,33 @@ def _run(kind, sid, verb, p, actor, row, viewer=None) -> dict:
         if res.get('status') == 'success':
             res['schedule_dirty'] = True
         return res
+    if verb == 'message':
+        # Claim the row first, so two taps send once and no lock is held
+        # while the message goes out. A message that did not go gives it back.
+        from services import asks
+        before = {}
+
+        def claim(fresh):
+            if fresh.get('state') not in ('active', 'in_hand'):
+                return None
+            before.update({k: fresh.get(k) for k in ('state', 'outcome', 'resolved_ts')})
+            return {'state': 'retired', 'outcome': 'acted', 'resolved_ts': time.time()}
+        if not storage.mutate_mind_insight(sid, claim):
+            return _refused('That one is already settled.')
+        sent = False
+        try:
+            res = asks.tell(p.get('person_id'), p.get('text'), actor)
+            sent = res.get('status') == 'success'
+            return res
+        finally:
+            if not sent:
+                storage.update_mind_insight(sid, before)
     if verb == 'assign':
-        from services.agent_tools_v2 import assign_driver_to_event_fuzzy
-        res = assign_driver_to_event_fuzzy(p.get('event_name'), p.get('driver_name'), p.get('target_date'))
+        from services.agent_tools_v2 import assign_driver_to_event_fuzzy, assign_driver_to_event
+        res = (assign_driver_to_event(p['event_id'], p.get('driver_id'), event_start=p.get('event_start'), acting_member=actor)
+               if p.get('event_id') else assign_driver_to_event_fuzzy(p.get('event_name'), p.get('driver_name'), p.get('target_date')))
+        if res.get('status') == 'success' and kind == 'insight':
+            storage.update_mind_insight(sid, {'state': 'retired', 'outcome': 'acted', 'resolved_ts': time.time()})
         if res.get('status') == 'success':
             res['schedule_dirty'] = True
         return res

@@ -344,6 +344,22 @@ def scenario_hash_empty_attendance_is_unchanged():
     check(main.hash_events(events) == before, 'empty attendance restores day hash')
 
 
+def scenario_argyle_later_event_across_local_midnight():
+    from services import agent_tools_v2 as tools
+    fresh()
+    events = [ev('late', 23.5, 25, [SAM], 'Field'),
+              ev('early', 24.25, 25.5, [SAM], 'Studio')]
+    records = db.find(events, PAX)
+    check(len(records) == 1, 'midnight clash')
+    storage.set_cached_schedule(cache_for(events, records))
+    day = (DAY + datetime.timedelta(days=1)).date().isoformat()
+    with mock.patch.object(tools, '_find_member_fuzzy', return_value={'passenger_id': SAM}):
+        result = tools.settle_double_booking('Sam', 'Early', day, acting_member={'id': 'parent', 'role': 'parent'})
+        check(result['status'] == 'success' and result['record']['picked'] == 'early', str(result))
+        result = tools.settle_double_booking('Sam', 'Early', day, undo=True, acting_member={'id': 'parent', 'role': 'parent'})
+        check(result['status'] == 'success' and result['record']['state'] == 'open', str(result))
+
+
 if __name__ == '__main__':
     for name, fn in list(globals().items()):
         if name.startswith('scenario_'):

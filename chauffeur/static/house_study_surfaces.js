@@ -75,7 +75,10 @@
         if(s.note)el('p',s.note,a);if(s.proposal_json?.summary)el('p','Proposed action: '+s.proposal_json.summary,a);
         if(s.status==='open'){
           var path='mind/insights/'+encodeURIComponent(plan.id)+'/step/'+encodeURIComponent(s.id)+'/',actions=el('div',null,a,'study-actions');
-          if(s.kind==='tool')action(s.proposal_json?.proposal_id?'Approve this action':'Prepare action',path+(s.proposal_json?.proposal_id?'approve':'bind'),{},actions);
+          if(s.kind==='tool'){
+            var option=(plan.options||[]).find(o=>o.payload?.step_id===s.id&&['prepare','do'].includes(o.verb));
+            if(option){action(option.label,'situations/insight/'+encodeURIComponent(plan.id)+'/act',{verb:option.verb,option_id:option.id},actions);if(option.effect)el('p',option.effect,actions,'text-xs text-gray-400');}
+          }
           else action('Mark done',path+'done',{},actions);
           action('Skip step',path+'skip',{},actions);
         }
@@ -113,7 +116,7 @@
         action('Mark handled','findings/'+encodeURIComponent(row.id)+'/resolve',{act:'tap'},controls);
         action('Dismiss','findings/'+encodeURIComponent(row.id)+'/resolve',{act:'dismiss'},controls);
       }else if(row.kind==='insight'){
-        action('Make a plan','mind/insights/'+encodeURIComponent(row.id)+'/plan',{},controls);
+        if(row.plan_action){action(row.plan_action.label,'mind/insights/'+encodeURIComponent(row.id)+'/plan',{},controls);el('p',row.plan_action.effect,controls,'text-xs text-gray-400');}
         action('Set aside for a week','mind/insights/'+encodeURIComponent(row.id)+'/snooze',{days:7},controls);
       }else el('p',row.bad?'Overdue':row.warn?'Needs attention':'Open thread',a);
     }else if(key==='window'){

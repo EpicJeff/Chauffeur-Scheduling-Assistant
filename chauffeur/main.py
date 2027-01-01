@@ -6718,7 +6718,24 @@ def situations_act(kind: str, sid: str, body: dict = Body(default={}),
             action = _sit.option_action('mission', storage.get_mission(bits[2]), verb, option_id)
             _piece_or_404('mission', bits[2], request, action)
     choice_answer = kind == 'mission' and (body.get('option_id') or '').startswith('answer:program_choice:')
+    if body.get('verb') == 'discuss':
+        from services import access, triage
+        actor = _piece_viewer(request)
+        row = _sit.load(kind, sid)
+        if (access.is_house(actor) or not actor.get('id') or actor.get('system')
+                or actor.get('role') not in ('parent', 'adult')
+                or not row or not _sit.can_see(kind, row, actor)):
+            raise HTTPException(status_code=403, detail='Sign in as a parent or adult to discuss this.')
+        option = next((o for o in _sit.options_for(kind, row)
+                       if o['verb'] == 'discuss' and o['id'] == (body.get('option_id') or 'discuss')), None)
+        if not option:
+            raise HTTPException(status_code=400, detail='That option moved; take another look.')
+        channel = storage.get_or_create_dm(actor['id'], storage.ensure_argyle_member()['id'])
+        triage.set_focus('channel:' + channel['id'], kind, sid, row.get('line') or row.get('title') or '')
+        return {'status': 'success', 'open': {'kind': 'argyle', 'channel_id': channel['id']}}
     actor = _piece_viewer(request) if choice_answer else _approver_of_record(_mind_actor(request, body.get('member_id')))
+    if body.get('verb') == 'message':
+        actor = _mind_actor(request, body.get('member_id'))
     res = _sit.act(kind, sid, body.get('verb') or '', option_id=body.get('option_id'),
                    payload=body.get('payload') or {}, actor=actor)
     if res.get('status') == 'refused':

@@ -54,7 +54,7 @@ def _event_ts(e):
 
 
 def _board(now, viewer=access.HOUSE):
-    from services import mind, threads as _th
+    from services import mind, threads as _th, action_effects
     pins = []
     insights = mind.visible_insights(viewer, now=now)
     # Insights are appended BEFORE threads, and the order is load-bearing:
@@ -65,6 +65,7 @@ def _board(now, viewer=access.HOUSE):
     for r in insights:
         pins.append({'id': r['id'], 'kind': 'insight', 'label': r.get('line') or '',
                      'detail': r.get('detail') or '', 'approach': r.get('approach') or '',
+                     'plan_action': action_effects.describe('plan'),
                      'warn': False, 'bad': False, 'changed_ts': r.get('created_ts')})
     stalled = {t['id']: t.get('stall_reason') for t in (_th.stalled(today=now.date()) or [])}
     for t in storage.get_threads(include_closed=False):
@@ -85,7 +86,7 @@ def _board(now, viewer=access.HOUSE):
 
 
 def _desk(now, viewer):
-    from services import mind
+    from services import mind, situations
     out = []
     for r in storage.get_mind_insights(state='in_hand'):
         steps = (r.get('plan_json') or {}).get('steps') or []
@@ -101,6 +102,7 @@ def _desk(now, viewer):
         # second thing to keep in step with the first.
         out.append({'id': r['id'], 'open_steps': len(open_steps),
                     'detail': r.get('detail') or '', 'plan_json': r.get('plan_json') or {},
+                    'options': situations.insight_options_for_viewer(situations.options_for('insight', r), viewer),
                     'line': r.get('line') or '',
                     'due': bool(mind.steps_due(r, now.date())),
                     'changed_ts': r.get('created_ts')})

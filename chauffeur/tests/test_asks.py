@@ -275,6 +275,22 @@ def scenario_siblings_are_the_same_occurrence_only():
 SCENARIOS += [scenario_a_yes_with_nothing_to_apply_is_manual_not_applied, scenario_a_fresh_claim_is_never_run_twice,
               scenario_a_new_contact_is_minted_once_per_ask, scenario_siblings_are_the_same_occurrence_only]
 
+
+def scenario_second_review_retirement():
+    for recover in (False, True):
+        for state, outcome in (('active',None), ('in_hand',None), ('retired','dismissed'), ('retired','expired')):
+            _reset()
+            iid=storage.add_mind_insight({'slug':'late','line':'A ride'})
+            storage.update_mind_insight(iid, {'state':state,'outcome':outcome})
+            aid=storage.add_ask({'situation_kind':'insight','situation_id':iid,'state':'yes',
+                                'unlocks':{'action_type':'reassign_driver','payload':{}}})
+            with mock.patch.object(asks,'_effect'), mock.patch.object(asks,'_touch'):
+                asks._recover_claim(aid) if recover else asks.apply(aid)
+            row=storage.get_mind_insight(iid)
+            check(row.get('outcome') == ('acted' if state in ('active','in_hand') else outcome), str((recover,row)))
+
+SCENARIOS.append(scenario_second_review_retirement)
+
 if __name__ == "__main__":
     import traceback
     failed = 0

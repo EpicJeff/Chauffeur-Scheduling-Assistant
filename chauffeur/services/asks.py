@@ -181,6 +181,8 @@ def create(kind: str, sid: Optional[str], to: dict, what: str, channel: str, ask
     if channel not in CHANNELS or not (what or '').strip():
         return {'status': 'error', 'message': 'Say what to ask, and how.'}
     r = _resolve_to(to)
+    if r['member_id'] and r['member_id'] == asker.get('id'):
+        return {'status': 'refused', 'message': 'That is you. Pick somebody else.'}
     if channel == 'chauffeur' and not r['active_member']:
         return {'status': 'error', 'message': f"{r['name']} is not on Chauffeur: text, email or ask in person."}
     data = {'situation_kind': kind, 'situation_id': sid, 'to_name': r['name'],
@@ -245,6 +247,23 @@ def _post(ask_id: str) -> None:
     msg = _post_chat_message(dm, asker, ask.get('draft_body') or ask['what'], card=_card(ask))
     storage.update_ask(ask_id, {'state': 'sent', 'sent_at': time.time(),
                                 'message_id': (msg or {}).get('id'), 'channel_id': dm.get('id')})
+
+
+def tell(person_id, text, actor):
+    """A plain personal message, without an ask or an answer card."""
+    person = storage.get_member(person_id) if person_id else None
+    text = str(text or '').strip()[:1000]
+    if not _can_write(actor) or not actor.get('id') or actor.get('system') or actor.get('status') in ('disabled', 'archived'):
+        return {'status': 'refused', 'message': 'Only a signed-in parent or adult can send this.'}
+    if not person or person.get('system') or person.get('status') in ('disabled', 'archived') or person_id == actor['id']:
+        return {'status': 'refused', 'message': 'That person cannot receive this message.'}
+    if not text:
+        return {'status': 'refused', 'message': 'Write a message first.'}
+    from services.agent_tools_v2 import _post_chat_message
+    dm = storage.get_or_create_dm(actor['id'], person_id)
+    if not _post_chat_message(dm, actor, text):
+        return {'status': 'error', 'message': 'The message was not sent. Try again.'}
+    return {'status': 'success', 'message': 'Message sent.'}
 
 
 def _refresh_card(ask: dict) -> None:
@@ -422,7 +441,7 @@ def apply(ask_id: str) -> dict:
             # pretended applied. The person finishes by hand.
             storage.update_ask(ask_id, {'outcome': 'manual', 'applied_at': time.time()})
             return {'outcome': 'manual', 'message': _outcome_message(storage.get_ask(ask_id))}
-        if unlocks.get('fingerprint') and unlocks.get('action_type') == 'assist_assignment':
+        if unlocks.get('fingerprint') and unlocks.get('action_type') in ('assist_assignment', 'reassign_driver'):
             now_fp = fingerprint_for_event((unlocks.get('payload') or {}).get('event_id'))
             if now_fp != unlocks['fingerprint']:
                 storage.update_ask(ask_id, {'outcome': 'stale', 'applied_at': time.time()})
@@ -443,7 +462,16 @@ def apply(ask_id: str) -> dict:
         storage.update_ask(ask_id, {'outcome': 'failed', 'unlock_error': str(e)[:300], 'applied_at': time.time()})
         return {'outcome': 'failed', 'message': _outcome_message(storage.get_ask(ask_id))}
     storage.update_ask(ask_id, {'outcome': 'applied', 'applied_at': time.time(), 'unlock_error': None})
+    _retire_applied_insight(ask)
     return {'outcome': 'applied', 'message': _outcome_message(storage.get_ask(ask_id)), 'schedule_dirty': True}
+
+
+def _retire_applied_insight(ask):
+    if (ask.get('unlocks') or {}).get('action_type') == 'reassign_driver' and ask.get('situation_kind') == 'insight':
+        row = storage.get_mind_insight(ask.get('situation_id'))
+        if row and row.get('state') in ('active', 'in_hand') and not (row.get('plan_json') or {}).get('steps'):
+            storage.update_mind_insight(row['id'], {'state': 'retired', 'outcome': 'acted', 'resolved_ts': time.time()})
+            _touch('insight', row['id'])
 
 
 def _effect(ask: dict) -> None:
@@ -465,8 +493,9 @@ def _effect(ask: dict) -> None:
                                       actor=asker_id)
         return
     if kind == 'reassign_driver':
-        from services.agent_tools_v2 import assign_driver_to_event_fuzzy
-        res = assign_driver_to_event_fuzzy(p.get('event_name'), p.get('driver_name'), p.get('target_date'))
+        from services.agent_tools_v2 import assign_driver_to_event_fuzzy, assign_driver_to_event
+        res = (assign_driver_to_event(p['event_id'], p['driver_id'], event_start=p.get('event_start'), acting_member=storage.get_member(asker_id))
+               if p.get('event_id') and p.get('driver_id') else assign_driver_to_event_fuzzy(p.get('event_name'), p.get('driver_name'), p.get('target_date')))
         if res.get('status') != 'success':
             raise RuntimeError(res.get('message') or 'assign failed')
         return
@@ -492,6 +521,7 @@ def _recover_claim(ask_id):
     try:
         _effect(a)
         storage.update_ask(a['id'], {'outcome': 'applied', 'applied_at': time.time()})
+        _retire_applied_insight(a)
     except deletion.Cancelled:
         raise
     except Exception as e:
