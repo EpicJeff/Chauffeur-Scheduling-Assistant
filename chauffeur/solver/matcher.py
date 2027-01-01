@@ -170,60 +170,70 @@ def riding_passengers(e, d_id, pids, drivers, driver_events, driver_passenger_ma
     return riding
 
 
-def resolve_passenger_double_bookings(events, passengers):
-    """Auto-resolve a passenger double-booked between a SOLO event (they are
-    the only attendee) and a co-attended event: drop them from the co-attended
-    one so BOTH events can schedule. Without this, the overlapping-passenger
-    hard constraint (2b) makes the two events mutually exclusive as wholes,
-    and the shared kid's solo event knocks the sibling's event fully off the
-    schedule every week.
+def double_booking_candidate(e):
+    return (getattr(e, 'event_type', '') != 'background_trip'
+            and not any(getattr(e, k, False) for k in
+                        ('needs_triage', 'all_day', 'trip_suppressed', 'ignored', 'canceled'))
+            and getattr(e, 'optional_decision', None) != 'skip'
+            and bool(getattr(e, 'calendar_ids', None))
+            and bool(str(getattr(e, 'location', '') or '').strip()))
 
-    Deliberately conservative — mirrors exactly when constraint 2b would bite:
-    - both events timed (all-day presence is not physical occupation);
-    - true time overlap at two DIFFERENT known locations (no-location events
-      never reach the solver, so they never conflicted);
-    - the solo/multi split is the only case with a deterministic answer:
-      dropping the kid from the solo event leaves nobody to drive. Two
-      multi-passenger events stay a manual decision (the unassigned event's
-      diagnostics already offer 'prompt_drop_passenger').
 
-    Mutates each multi event's calendar_ids in place (the UI naturally shows
-    the kid absent from that instance) and returns {event_id: [passenger_ids
-    dropped]} for logging."""
+def event_tolerance(e, rules, passengers):
+    result = {'arrival': 0, 'departure': 0}
+    for r in rules or []:
+        if r.constraint_type == 'tolerance' and does_event_match_rule(e, r, passengers):
+            for side in result:
+                if getattr(r, 'tolerance_type', 'both') in (side, 'both'):
+                    result[side] = max(result[side], getattr(r, 'tolerance_mins', 0))
+    return result
+
+
+def passenger_overlap_banned(e1, e2, rules, passengers):
+    if e2.start < e1.start:
+        e1, e2 = e2, e1
+    gap = (e2.start - e1.end).total_seconds()
+    if gap >= 0:
+        return False
+    return gap + 60 * (event_tolerance(e1, rules, passengers)['departure']
+                       + event_tolerance(e2, rules, passengers)['arrival']) < 0
+
+
+def solo_shared_drop(e1, e2, passengers):
+    """The one deterministic default: (person, shared event), or None."""
+    from services.ride_groups import same_group
+    if not all(double_booking_candidate(e) for e in (e1, e2)):
+        return None
+    if same_group(e1, e2) or not (e1.start < e2.end and e2.start < e1.end):
+        return None
+    if e1.location.strip().lower() == e2.location.strip().lower():
+        return None
+    p1, p2 = (get_event_passenger_ids(e, passengers) for e in (e1, e2))
+    shared = p1 & p2
+    if len(shared) != 1:
+        return None
+    if len(p1) == 1 and len(p2) > 1:
+        return next(iter(shared)), e2
+    if len(p2) == 1 and len(p1) > 1:
+        return next(iter(shared)), e1
+    return None
+
+
+def resolve_passenger_double_bookings(events, passengers, rules=None):
     dropped = {}
-    candidates = [e for e in events
-                  if getattr(e, 'event_type', '') != 'background_trip'
-                  and not getattr(e, 'needs_triage', False)
-                  and not getattr(e, 'all_day', False)
-                  and not getattr(e, 'trip_suppressed', False)
-                  and not getattr(e, 'ignored', False)
-                  and getattr(e, 'calendar_ids', None)
-                  and getattr(e, 'location', None) and str(e.location).strip()]
-    candidates.sort(key=lambda e: e.start)
-    for i in range(len(candidates)):
-        for j in range(i + 1, len(candidates)):
-            e1, e2 = candidates[i], candidates[j]
-            if not (e1.start < e2.end and e2.start < e1.end):
+    candidates = sorted(filter(double_booking_candidate, events), key=lambda e: e.start)
+    for i, e1 in enumerate(candidates):
+        for e2 in candidates[i + 1:]:
+            drop = solo_shared_drop(e1, e2, passengers)
+            if not drop or not passenger_overlap_banned(e1, e2, rules, passengers):
                 continue
-            if e1.location.strip().lower() == e2.location.strip().lower():
-                continue
-            pax1 = get_event_passenger_ids(e1, passengers)
-            pax2 = get_event_passenger_ids(e2, passengers)
-            shared = pax1 & pax2
-            if len(shared) != 1:
-                continue
-            pid = next(iter(shared))
-            if len(pax1) == 1 and len(pax2) > 1:
-                solo, multi = e1, e2
-            elif len(pax2) == 1 and len(pax1) > 1:
-                solo, multi = e2, e1
-            else:
-                continue
-            owner = next((p for p in passengers if p.id == pid), None)
-            owned = {str(pid)} | {c for c in (owner.calendar_ids if owner else [])}
+            pid, multi = drop
+            owner = next((p for p in passengers if str(p.id) == str(pid)), None)
+            owned = {str(pid)} | {str(c) for c in (owner.calendar_ids if owner else [])}
             kept = [c for c in multi.calendar_ids if str(c) not in owned]
             if kept:
                 multi.calendar_ids = kept
+                multi.not_going = list(dict.fromkeys([*(multi.not_going or []), pid]))
                 dropped.setdefault(multi.id, []).append(pid)
     return dropped
 
@@ -690,7 +700,8 @@ def solve_schedule(
             e1 = assignable_events[i]
             e2 = assignable_events[j]
             # True physical overlap in time
-            if e1.start < e2.end and e2.start < e1.end:
+            if (e1.start < e2.end and e2.start < e1.end
+                    and passenger_overlap_banned(e1, e2, rules, passengers)):
                 # Share passengers
                 shared = get_event_passenger_ids(e1, passengers).intersection(get_event_passenger_ids(e2, passengers))
                 if shared:
@@ -712,23 +723,14 @@ def solve_schedule(
     e_buffer_before = {}
     e_buffer_after = {}
     for e in assignable_events:
-        tol_arr = 0
-        tol_dep = 0
         bb = 0
         ba = 0
         for r in rules:
             if does_event_match_rule(e, r, passengers):
-                if r.constraint_type == 'tolerance':
-                    t_mins = getattr(r, 'tolerance_mins', 0)
-                    t_type = getattr(r, 'tolerance_type', 'both')
-                    if t_type in ['arrival', 'both']:
-                        tol_arr = max(tol_arr, t_mins)
-                    if t_type in ['departure', 'both']:
-                        tol_dep = max(tol_dep, t_mins)
-                elif r.constraint_type == 'buffer':
+                if r.constraint_type == 'buffer':
                     bb = max(bb, getattr(r, 'buffer_before_mins', 0))
                     ba = max(ba, getattr(r, 'buffer_after_mins', 0))
-        e_tolerances[e.id] = {'arrival': tol_arr, 'departure': tol_dep}
+        e_tolerances[e.id] = event_tolerance(e, rules, passengers)
         # A stated arrival counts exactly as a rule that asked for one.
         e_buffer_before[e.id] = max(bb, arrival_lead_mins(e))
         e_buffer_after[e.id] = ba

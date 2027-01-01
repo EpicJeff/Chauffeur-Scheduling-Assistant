@@ -75,6 +75,7 @@ def classify_actionable(body: str) -> Dict[str, Any]:
 # Actions the agent may propose. Every one changes the schedule/calendar, so
 # each requires an approving parent/adult and flags a re-solve on success.
 ADMIN_ACTIONS = {
+    "choose_double_booking",
     "reassign_driver", "clear_assignment",
     "add_routing_rule", "delete_routing_rule",
     "add_priority_rule", "delete_priority_rule",
@@ -401,6 +402,17 @@ def build_card(proposal_id: str, action_type: str, summary: str, status: str) ->
             from services import boards_contract as C
             actions[0]['label'] = C.ASK_APPROVE
             actions[1]['label'] = C.ASK_DISMISS
+    if status == 'proposed' and action_type == 'choose_double_booking':
+        from services import storage
+        prop = storage.get_action_proposal(proposal_id) or {}
+        key = (prop.get('payload') or {}).get('key')
+        record = next((r for r in (storage.get_cached_schedule() or {}).get('double_bookings', [])
+                       if r['key'] == key and r['state'] == 'open'), None)
+        actions = ([{'label': 'Going to ' + o['title'], 'style': 'primary',
+                     'proposal_id': proposal_id, 'act': 'choose:' + o['event_id']}
+                    for o in record['options']] if record else [])
+        actions.append({'label': 'Dismiss', 'style': 'default',
+                        'proposal_id': proposal_id, 'act': 'dismiss'})
     # ACTION_LABELS only names the ~15 chat-native actions; the mission
     # engine can propose any of the ~77 registry tools on top of those
     # (services/missions.py: proposable_tools()), and a raw action_type like
@@ -545,6 +557,30 @@ def act_on_proposal(proposal_id: str, act: str, approver_member: Optional[dict])
         return {"status": "error",
                 "message": f"That action was already {prop.get('status')}.",
                 "card": build_card(proposal_id, a_type, summary, prop.get("status"))}
+
+    if a_type == 'choose_double_booking':
+        from services import double_booking, findings
+        if not approver_member or approver_member.get('role') not in ('parent', 'adult'):
+            return {'status': 'error', 'message': 'Only a parent or adult can answer.'}
+        key = (prop.get('payload') or {}).get('key')
+        record = next((r for r in (storage.get_cached_schedule() or {}).get('double_bookings', [])
+                       if r['key'] == key and r['state'] == 'open'), None)
+        if not record:
+            return {'status': 'error', 'message': 'This question is stale.'}
+        if act == 'dismiss':
+            double_booking.resolve_finding(key, 'dismiss', approver_member['id'])
+        else:
+            if not act.startswith('choose:'):
+                return {'status': 'error', 'message': 'Choose an event.'}
+            result = double_booking.choose(key, act[len('choose:'):], approver_member['id'])
+            if result.get('status') != 'success':
+                return result
+            double_booking.resolve_finding(key, 'tap', approver_member['id'])
+        state = 'dismissed' if act == 'dismiss' else 'approved'
+        storage.update_action_proposal(proposal_id, {'status': state})
+        return {'status': 'success', 'message': 'Dismissed.' if act == 'dismiss' else 'Answer saved.',
+                'schedule_dirty': act != 'dismiss',
+                'card': build_card(proposal_id, a_type, summary, state)}
 
     if act == "dismiss":
         storage.update_action_proposal(proposal_id, {"status": "dismissed"})

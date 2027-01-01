@@ -785,7 +785,7 @@ sending or claiming, and never pass from_member/member_name for them.
                              "start_project",
                              # Optional events: the write confirms itself out
                              # loud ("skipped — nobody will be scheduled").
-                             "decide_optional_event", "set_event_optional",
+                             "settle_double_booking", "decide_optional_event", "set_event_optional",
                              # Cancellations confirm themselves out loud too
                              # ("canceled — the driver and the kids are told").
                              "cancel_event", "restore_event",
@@ -1221,6 +1221,13 @@ sending or claiming, and never pass from_member/member_name for them.
                         if res.get("message"): agent_message = res["message"]
                         if res.get("ui_action"): ui_action = res["ui_action"]
                         if res.get("target_driver_id"): target_driver_id = res["target_driver_id"]
+                    elif func_name == "settle_double_booking":
+                        from services.agent_tools_v2 import settle_double_booking
+                        res = settle_double_booking(args.get('person'), args.get('event_name'),
+                                                    args.get('target_date') or 'today',
+                                                    args.get('undo', False), acting_member=acting_member)
+                        if res.get('status') == 'success': schedule_dirty = True
+                        if res.get('message'): agent_message = res['message']
                     elif func_name == "decide_optional_event":
                         from services.agent_tools_v2 import decide_optional_event
                         res = decide_optional_event(args.get("event_name"),

@@ -5930,7 +5930,10 @@ def act_on_action_proposal(proposal_id: str, req: ActionProposalAct, background_
         from services import situations
         if not situations.can_see('mission', storage.get_mission(prop.get('origin_id')) or {}, approver):
             raise HTTPException(status_code=403, detail="That mission is not visible to you")
-    res = chat_actions.act_on_proposal(proposal_id, (req.act or '').strip().lower(), approver)
+    action = (req.act or '').strip()
+    if (prop or {}).get('action_type') != 'choose_double_booking':
+        action = action.lower()
+    res = chat_actions.act_on_proposal(proposal_id, action, approver)
 
     prop = storage.get_action_proposal(proposal_id)
     channel = storage.get_channel(prop.get('channel_id')) if prop and prop.get('channel_id') else None
@@ -24362,6 +24365,28 @@ def _cancel_actor_refused(request, claimed: Optional[str]) -> Optional[dict]:
                             detail="Only a parent or adult can cancel an event")
     return actor
 
+@app.post('/api/double-bookings/{key}/choose')
+def choose_double_booking_api(key: str, body: dict = Body(default={}), request: Request = None):
+    from services import double_booking
+    actor = _cancel_actor_refused(request, body.get('member_id'))
+    result = double_booking.choose(key, body.get('event_id') or '', (actor or {}).get('id'))
+    if result['status'] != 'success':
+        raise HTTPException(status_code=result.get('code', 400), detail=result['message'])
+    trigger_background_refresh()
+    return result
+
+
+@app.post('/api/double-bookings/{key}/undo')
+def undo_double_booking_api(key: str, body: dict = Body(default={}), request: Request = None):
+    from services import double_booking
+    _cancel_actor_refused(request, body.get('member_id'))
+    result = double_booking.undo(key)
+    if result['status'] != 'success':
+        raise HTTPException(status_code=result.get('code', 400), detail=result['message'])
+    trigger_background_refresh()
+    return result
+
+
 @app.post("/api/events/{event_id}/cancel")
 def cancel_event_api(event_id: str, body: dict = Body(default={}),
                      request: Request = None):
@@ -25656,6 +25681,7 @@ def hash_events(events_list, assist_map=None):
             _cov = _assist_svc.coverage_for(assist_map, e)
             if _cov:
                 parts.append(f"assist:{eid}:{_cov}")
+        parts.append(f"not_going:{eid}:{sorted(getattr(e, 'not_going', []) or [])}")
         # Optionality and its per-occurrence decision ride the hash for the
         # same reason: ticking Optional or answering attend/skip changes
         # nothing about the EVENT, only about how it should be solved.
@@ -26722,7 +26748,24 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
     # knocks the co-attended event fully off the schedule (constraint 2b makes
     # the pair mutually exclusive). Drop the kid from the co-attended event so
     # it can still schedule for the remaining kids.
-    conflict_drops = matcher.resolve_passenger_double_bookings(events, passengers)
+    from services import double_booking as _double_booking
+    import datetime as _db_datetime
+    storage.prune_double_booking_choices(_db_datetime.date.today().isoformat())
+    double_bookings = _double_booking.settle(
+        events, passengers, storage.get_double_booking_choices(), rules=rules)
+    conflict_drops = {e.id: e.not_going for e in events if e.not_going}
+    # Driver calendars were built before passenger decisions. The parent who
+    # chose another event must no longer be treated as attending this one.
+    dropped_occurrences = {}
+    for event in events:
+        for gid in _double_booking.own_ids(event):
+            dropped_occurrences.setdefault((gid, event.start.date()), set()).update(event.not_going or [])
+    for did, personal in driver_events_map.items():
+        pid = driver_passenger_map.get(str(did))
+        personal[:] = [e for e in personal if not (
+            pid and any(pid in dropped_occurrences.get((gid, e.start.date()), set())
+                        for gid in _double_booking.own_ids(e))) and e.optional_decision != 'skip']
+        driver_events_ids[did] = [e.id for e in personal]
     for _ev_id, _pids in conflict_drops.items():
         logger.info(f"Double-booking resolved: dropped passenger(s) {_pids} from {_ev_id}")
 
@@ -27139,6 +27182,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "final_edges": combined_final_edges,
             "conflicts": combined_conflicts,
             "scheduled_errands": combined_scheduled_errands,
+            "double_bookings": double_bookings,
             "unassigned": combined_true_unassigned,
             # Under BOTH names. The calendar (and its agenda) reads
             # `true_unassigned` for the Needs-driver/Conflict flags; this
@@ -27238,6 +27282,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
                 # next routine refresh (how car_assignments kept vanishing).
                 "car_assignments": sched.get("car_assignments", {}),
                 "assist_assignments": sched.get("assist_assignments", {}),
+                "double_bookings": [r for r in double_bookings if any(o['start'][:10] <= date_str <= o['end'][:10] for o in r['options'])],
                 "unassigned": sched.get("unassigned", []),
                 "lateness_warnings": sched.get("lateness_warnings", []),
                 "ghost_assignments": sched.get("ghost_assignments", {}),
@@ -27372,6 +27417,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "assignments": assignments,
             "car_assignments": car_assignments,
             "assist_assignments": daily_assist,
+            "double_bookings": [r for r in double_bookings if any(o['start'][:10] <= date_str <= o['end'][:10] for o in r['options'])],
             "unassigned": unassigned,
             "lateness_warnings": lateness_warnings,
             "ghost_assignments": ghost_assignments,
@@ -27475,6 +27521,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "assignments": base['assignments'],
             "car_assignments": base.get('car_assignments', {}),
             "assist_assignments": base.get('assist_assignments', {}),
+            "double_bookings": [r for r in double_bookings if any(o['start'][:10] <= date_str <= o['end'][:10] for o in r['options'])],
             "unassigned": base['unassigned'],
             "lateness_warnings": base['lateness_warnings'],
             "ghost_assignments": base['ghost_assignments'],
@@ -27955,6 +28002,7 @@ def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, r
                         combined_assignments = {}
                         combined_car_assignments = {}
                         combined_assist_assignments = {}
+                        combined_double_bookings = {}
                         combined_unassigned = []
                         combined_lateness_warnings = []
                         combined_ghost_assignments = {}
@@ -27996,6 +28044,8 @@ def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, r
                                 combined_car_assignments[e_id] = c_id
 
 
+                            for record in sched.get('double_bookings', []):
+                                combined_double_bookings[record['key']] = record
                             for e_id in sched.get('unassigned', []):
                                 if e_id not in combined_unassigned:
                                     combined_unassigned.append(e_id)
@@ -28062,6 +28112,7 @@ def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, r
                                 "initial_edges": combined_initial_edges,
                                 "final_edges": combined_final_edges,
                                 "events": combined_events_to_solve,
+                                "double_bookings": list(combined_double_bookings.values()),
                                 "true_unassigned": combined_true_unassigned,
                                 "conflicts": combined_conflicts,
                                 "scheduled_errands": combined_scheduled_errands,

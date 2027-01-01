@@ -416,6 +416,28 @@ def remove_override_for_event_fuzzy(event_name: str, target_date: str, spoken: b
             "target_element_id": _get_target_element_id("event", ev_id),
             "ui_action": "jump_and_reload"}
 
+def settle_double_booking(person: str, event_name: str, target_date: str = 'today',
+                          undo: bool = False, acting_member=None):
+    from services import double_booking, storage
+    if acting_member and acting_member.get('role') not in ('parent', 'adult'):
+        return {'status': 'error', 'message': 'Only a parent or adult can answer.'}
+    ev, err = _find_event_fuzzy(event_name, target_date or 'today')
+    if err:
+        return {'status': 'error', 'message': err}
+    member = _find_member_fuzzy(person)
+    pid = (member or {}).get('passenger_id')
+    if not pid:
+        pax, _ = _match_person(person, storage.get_all_passengers())
+        pid = (pax or {}).get('id')
+    records = (storage.get_cached_schedule() or {}).get('double_bookings', [])
+    record = next((r for r in records if str(r['person_id']) == str(pid)
+                   and any(o['event_id'] == ev['id'] for o in r['options'])), None)
+    if not record:
+        return {'status': 'error', 'message': 'No matching double-booking.'}
+    return (double_booking.undo(record['key']) if undo else
+            double_booking.choose(record['key'], ev['id'], (acting_member or {}).get('id')))
+
+
 def decide_optional_event(event_name: str, target_date: str, decision: str,
                           member_id: str = None) -> Dict[str, Any]:
     """
@@ -5567,6 +5589,14 @@ def get_available_tools() -> List[Dict]:
             }
         },
         {
+            "name": "settle_double_booking",
+            "description": "Choose which overlapping event a person attends on one day, or undo that answer. Parents and adults only.",
+            "parameters": {"type": "object", "properties": {
+                "person": {"type": "string"}, "event_name": {"type": "string"},
+                "target_date": {"type": "string"}, "undo": {"type": "boolean"}},
+                "required": ["person", "event_name", "target_date"]}
+        },
+        {
             "name": "decide_optional_event",
             "description": "Records whether the family is attending an OPTIONAL event's occurrence on a date: 'she's going to open gym today' -> attend, 'skip gymnastics tonight' -> skip, 'never mind, leave it open' -> clear. attend makes it a firm commitment (a driver will be found or a real alarm raised); skip takes it out of the day's plan with nobody scheduled or chased. Only works on events already marked optional.",
             "parameters": {
@@ -6095,7 +6125,7 @@ def get_available_tools() -> List[Dict]:
             "description": "Do one of a situation's options: assign a driver, approve a step, set a thread's next step, answer a mission, snooze, dismiss, take it yourself, mark it handled, or say Argyle read a reply wrong (unread). answer also steers a mission that is still running. 'Handle it' / 'do that' with no name means the one we are talking about. Use start_ask to ask somebody. NEVER the release verb: sharing the family's contact details is the person's own tap (Share on the Missions page, the thread card or the DM card), not something you do from their words.",
             "parameters": {"type": "object",
                            "properties": {"ref": {"type": "string", "description": "Id or title fragment; empty for the one we are talking about."},
-                                          "verb": {"type": "string", "enum": ["assign", "plan", "prepare", "do", "done", "skip", "research", "draft", "advance", "answer", "close", "snooze", "dismiss", "own", "unread", "release", "subject"]},
+                                          "verb": {"type": "string", "enum": ["go_to", "assign", "plan", "prepare", "do", "done", "skip", "research", "draft", "advance", "answer", "close", "snooze", "dismiss", "own", "unread", "release", "subject"]},
                                           "option_id": {"type": "string", "description": "The option id from explain_situation, when the verb has more than one."},
                                           "kind": {"type": "string"},
                                           "text": {"type": "string", "description": "For answer/draft/research: the text. For advance: the next action. For subject: what it is about."},
@@ -7819,7 +7849,7 @@ class SetStepStateTool(BaseModel):
 class ActOnSituationTool(BaseModel):
     """Do one of a situation's options (not asking somebody: that is start_ask)."""
     ref: Optional[str] = Field('', description="Id or title fragment; empty for the one being talked about.")
-    verb: str = Field(..., description="assign|plan|prepare|do|done|skip|research|draft|advance|answer|close|snooze|dismiss|own|subject")
+    verb: str = Field(..., description="go_to|assign|plan|prepare|do|done|skip|research|draft|advance|answer|close|snooze|dismiss|own|subject")
     option_id: Optional[str] = Field(None, description="The option id from explain_situation.")
     kind: Optional[str] = None
     text: Optional[str] = Field(None, description="For answer/draft/research: the text. For advance: the next action. For subject: what it is about.")
@@ -8373,6 +8403,14 @@ class GetDriveDigestTool(BaseModel):
     target_date: Optional[str] = Field(None, description="Which day: 'today' (default), 'tomorrow', a weekday name, or YYYY-MM-DD.")
     member_name: Optional[str] = Field(None, description="Limit to one family member's drives; omit for all drivers.")
 
+class SettleDoubleBookingTool(BaseModel):
+    """Choose which overlapping event a person attends for this occurrence; undo restores the question."""
+    person: str
+    event_name: str
+    target_date: str = 'today'
+    undo: bool = False
+
+
 class DecideOptionalEventTool(BaseModel):
     """
     Records whether the family is attending an OPTIONAL event's occurrence on a date: "she's going to open gym today" -> attend, "skip gymnastics tonight" -> skip, "leave it open" -> clear. attend makes it a firm commitment (a driver will be found or a real alarm raised); skip takes it out of the day's plan with nobody scheduled or chased. Only works on events already marked optional.
@@ -8642,6 +8680,7 @@ TOOL_SCHEMAS = {
     "post_weekly_digest": PostWeeklyDigestTool.model_json_schema(),
     "get_drive_digest": GetDriveDigestTool.model_json_schema(),
     "get_days": GetDaysTool.model_json_schema(),
+    "settle_double_booking": SettleDoubleBookingTool.model_json_schema(),
     "decide_optional_event": DecideOptionalEventTool.model_json_schema(),
     "set_event_optional": SetEventOptionalTool.model_json_schema(),
     "cancel_event": CancelEventTool.model_json_schema(),
@@ -10511,6 +10550,12 @@ def handle_get_routine_status(args: dict) -> dict:
     return get_routine_status(args.get("member_name", ""),
                               args.get("target_date", "today"))
 
+def handle_settle_double_booking(args: dict, actor=None) -> dict:
+    return settle_double_booking(args.get('person'), args.get('event_name'),
+                                 args.get('target_date') or 'today', args.get('undo', False),
+                                 acting_member=actor)
+
+
 def handle_decide_optional_event(args: dict) -> dict:
     from services import optional_events
     return optional_events.decide_by_title(args.get("event_name"),
@@ -11360,6 +11405,7 @@ TOOL_HANDLERS = {
     "post_weekly_digest": handle_post_weekly_digest,
     "get_drive_digest": handle_get_drive_digest,
     "get_days": handle_get_days,
+    "settle_double_booking": handle_settle_double_booking,
     "decide_optional_event": handle_decide_optional_event,
     "set_event_optional": handle_set_event_optional,
     "cancel_event": handle_cancel_event,

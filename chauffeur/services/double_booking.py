@@ -28,36 +28,206 @@ to an event config (a config on one occurrence replaces the series config).
 """
 
 
-def find(events, passengers) -> list:
-    """Every double-booking in `events`, as open records. Pure."""
-    raise NotImplementedError
+import datetime
+import hashlib
+import time
+
+from services import storage
+from services.optional_events import candidate_google_ids
+from solver import matcher
 
 
-def settle(events, passengers, choices) -> list:
-    """Apply stored choices to `events` in place, then resolve what is left the
-    way the schedule always has (matcher.resolve_passenger_double_bookings).
-    Returns all records, open and settled.
+def own_ids(event):
+    get = event.get if isinstance(event, dict) else lambda k, d=None: getattr(event, k, d)
+    series = str(get('recurring_event_id') or '')
+    return [i for i in candidate_google_ids(event) if i != series]
 
-    A dropped person leaves the event's `calendar_ids` and joins its
-    `not_going`. When nobody is left, `calendar_ids` stays as it was (colour
-    and name still draw) and `optional_decision` becomes 'skip', which every
-    solver path and surface already honours."""
-    raise NotImplementedError
+
+def find(events, passengers, *, rules=None) -> list:
+    """Pure connected components of passenger conflicts, before any drops."""
+    from services.ride_groups import same_group
+    candidates = sorted(filter(matcher.double_booking_candidate, events), key=lambda e: (e.start, e.id))
+    records = []
+    for person in passengers:
+        pid = str(person.id)
+        attending = [e for e in candidates if pid in matcher.get_event_passenger_ids(e, passengers)]
+        edges = {e.id: set() for e in attending}
+        by_id = {e.id: e for e in attending}
+        for i, a in enumerate(attending):
+            for b in attending[i + 1:]:
+                if (same_group(a, b) or a.location.strip().lower() == b.location.strip().lower()
+                        or not matcher.passenger_overlap_banned(a, b, rules, passengers)):
+                    continue
+                gap = (b.start - a.end).total_seconds()
+                if gap >= -1800 and not matcher.solo_shared_drop(a, b, passengers):
+                    continue
+                edges[a.id].add(b.id)
+                edges[b.id].add(a.id)
+        seen = set()
+        for event in attending:
+            if event.id in seen or not edges[event.id]:
+                continue
+            todo, component = [event.id], set()
+            while todo:
+                eid = todo.pop()
+                if eid in component:
+                    continue
+                component.add(eid)
+                todo.extend(edges[eid] - component)
+            seen.update(component)
+            options = [dict(event_id=e.id, title=e.title, start=e.start.isoformat(),
+                            end=e.end.isoformat(), location=e.location,
+                            conflicts_with=sorted(edges[e.id])) for e in attending if e.id in component]
+            identity = sorted((str(by_id[eid].start.date()), sorted(own_ids(by_id[eid]))) for eid in component)
+            key = hashlib.sha256(repr((pid, identity)).encode()).hexdigest()[:24]
+            records.append(dict(key=key, person_id=pid, person_name=person.name,
+                                date=event.start.date().isoformat(), state='open', options=options,
+                                picked=None, not_going=[], assumed=[]))
+    return records
+
+
+def _matches(e, row, side):
+    return (row.get(side + '_google_id') in own_ids(e)
+            and row.get(side + '_date') == e.start.date().isoformat())
+
+
+def settle(events, passengers, choices, *, rules=None) -> list:
+    records = find(events, passengers, rules=rules)
+    by_id = {e.id: e for e in events}
+    for r in records:
+        pid = r['person_id']
+        owner = next(p for p in passengers if str(p.id) == pid)
+        owned = {pid, *(str(c) for c in owner.calendar_ids)}
+        for row in choices:
+            if row.get('person_id') != pid:
+                continue
+            picked = next((by_id[o['event_id']] for o in r['options']
+                           if _matches(by_id[o['event_id']], row, 'picked')), None)
+            dropped = next((by_id[o['event_id']] for o in r['options']
+                            if _matches(by_id[o['event_id']], row, 'dropped')), None)
+            if not picked or not dropped:
+                continue
+            option = next(o for o in r['options'] if o['event_id'] == picked.id)
+            if dropped.id not in option['conflicts_with']:
+                continue
+            kept = [c for c in dropped.calendar_ids if str(c) not in owned]
+            dropped.not_going = list(dict.fromkeys([*(dropped.not_going or []), pid]))
+            if kept:
+                dropped.calendar_ids = kept
+            else:
+                dropped.optional_decision = 'skip'
+            r.update(state='settled', picked=picked.id)
+            r['not_going'].append(dropped.id)
+    defaults = matcher.resolve_passenger_double_bookings(events, passengers, rules=rules)
+    for r in records:
+        if r['state'] == 'open':
+            r['assumed'] = [o['event_id'] for o in r['options']
+                            if r['person_id'] in defaults.get(o['event_id'], [])]
+    return records
+
+
+def _answer(key, event_id=None, decided_by=None):
+    with storage.db_lock:
+        cache = storage.get_cached_schedule() or {}
+        record, events = storage.get_double_booking_context(key)
+        if not record:
+            return {'status': 'error', 'message': 'Unknown double-booking.', 'code': 404}
+        option = next((o for o in record['options'] if o['event_id'] == event_id), None)
+        if event_id is not None and not option:
+            return {'status': 'error', 'message': 'Event is outside this question.', 'code': 400}
+        occurrences = []
+        for o in record['options']:
+            e = events.get(o['event_id'])
+            if (not e or not own_ids(e) or e.get('canceled') or e.get('ignored')
+                    or any(str(e.get(k) or '') != str(o.get(k) or '') for k in ('start', 'end', 'location'))):
+                return {'status': 'error', 'message': 'This question is stale.', 'code': 400}
+            occurrences.extend((gid, str(e['start'])[:10]) for gid in own_ids(e))
+        rows = []
+        if option:
+            picked = events[event_id]
+            for eid in option['conflicts_with']:
+                dropped = events[eid]
+                rows.append(dict(person_id=record['person_id'],
+                                 picked_google_id=own_ids(picked)[0], picked_date=str(picked['start'])[:10],
+                                 dropped_google_id=own_ids(dropped)[0], dropped_date=str(dropped['start'])[:10],
+                                 decided_by=decided_by, ts=time.time()))
+        storage.replace_double_booking_choices(record['person_id'], occurrences, rows)
+        record.update(state='settled' if option else 'open', picked=event_id,
+                      not_going=list(option['conflicts_with']) if option else [], assumed=[])
+        cache['double_bookings'] = [record if r['key'] == key else r for r in cache.get('double_bookings', [])]
+        storage.set_cached_schedule(cache)
+        storage.update_double_booking_cached_record(record)
+        return {'status': 'success', 'message': 'Answer saved.' if option else 'Answer undone.',
+                'record': record, 'schedule_dirty': True}
 
 
 def choose(key: str, event_id: str, decided_by: str = None) -> dict:
-    """Record the answer for a record in the cached schedule. Answering again
-    replaces the earlier answer. {'status': 'success'|'error', 'message', ...}"""
-    raise NotImplementedError
+    return _answer(key, event_id or '', decided_by)
 
 
 def undo(key: str) -> dict:
-    """Forget the answer, so the question is open again."""
-    raise NotImplementedError
+    return _answer(key)
+
+
+def question_line(record):
+    options = record['options']
+    day = datetime.date.fromisoformat(record['date']).strftime('%A')
+    def label(o):
+        dt = datetime.datetime.fromisoformat(o['start'])
+        return o['title'] + ' ' + dt.strftime('%I:%M %p').lstrip('0')
+    line = f"{record['person_name']} is double-booked {day}: " + ' or '.join(map(label, options)) + '?'
+    if record.get('assumed'):
+        going = [o['title'] for o in options if o['event_id'] not in record['assumed']]
+        line += f" For now {record['person_name']} is down for " + ' and '.join(going) + '.'
+    return line
 
 
 def explains_unassigned(event_id: str, cache: dict) -> bool:
-    """True when `event_id` has no driver only because everybody on it is
-    double-booked with another event that IS covered (a driver, a ghost route
-    or an outside hand). False if anyone else still needs the ride."""
-    raise NotImplementedError
+    events = {str(e['id']): e for e in cache.get('events', [])}
+    ev = events.get(str(event_id))
+    original_id = (ev or {}).get('original_event_id') or str(event_id)
+    if not ev:
+        return False
+    covered = set()
+    for key in ('assignments', 'ghost_assignments', 'assist_assignments'):
+        covered.update(eid for eid, value in (cache.get(key) or {}).items()
+                       if value and value != 'unassigned')
+    # A split event is covered only when every required leg is covered.
+    legs = {}
+    for eid, event in events.items():
+        if event.get('event_type') in ('dropoff', 'pickup') and event.get('original_event_id'):
+            legs.setdefault(event['original_event_id'], set()).add(eid)
+    covered.update(parent for parent, ids in legs.items() if ids <= covered)
+    explained = set()
+    for r in cache.get('double_bookings', []):
+        if r['state'] != 'open':
+            continue
+        option = next((o for o in r['options'] if o['event_id'] == original_id), None)
+        alternatives = (set(option['conflicts_with']) - set(r.get('assumed') or [])
+                        - set(r.get('not_going') or [])) if option else set()
+        if covered.intersection(alternatives):
+            explained.add(r['person_id'])
+    people = set(str(c) for c in ev.get('calendar_ids', []))
+    passengers = cache.get('passengers') if 'passengers' in cache else storage.get_passengers()
+    for p in passengers or []:
+        if people.intersection(str(c) for c in p.get('calendar_ids', [])):
+            people.difference_update(str(c) for c in p.get('calendar_ids', []))
+            people.add(str(p['id']))
+    return bool(people) and people <= explained
+
+
+def visible_records(records, events):
+    """Never disclose an event through the question after it was redacted."""
+    visible = {str(e.get('id')): e for e in events}
+    return [r for r in records if all(
+        str(o['event_id']) in visible and all(
+            str(visible[str(o['event_id'])].get(k) or '') == str(o.get(k) or '')
+            for k in ('title', 'location', 'start', 'end'))
+        for o in r['options'])]
+
+
+def resolve_finding(key, how, member_id=None):
+    from services import findings
+    for row in storage.get_findings():
+        if row.get('kind') == 'double_booked' and row.get('subject_id') == key:
+            findings.resolve(row['id'], how, member_id=member_id)

@@ -15,12 +15,12 @@ Out of scope: noticing things at home from live device events; learning from pas
 ## Today
 
 - A person's own event overlapping a shared one: `matcher.resolve_passenger_double_bookings` drops them from the shared event. Only a log line says so.
-- Other overlaps of more than 30 minutes: the solver may drive only one of the two, so the other is left unassigned. `watchers._unassigned_findings` then raises "No driver yet" and `coverage_options.ladder` can offer a driver, who would not help.
+- Other overlaps: the solver may drive only one of the two, so the other is left unassigned. `watchers._unassigned_findings` then raises "No driver yet" and `coverage_options.ladder` can offer a driver, who would not help.
 - The only control is "Drop <name>" in the dashboard event window. It writes the event's settings, not a choice for that day.
 
 ## 1. Detect and ask
 
-- One pure function finds double-bookings. Same person, two timed events, different known places, real overlap. It uses the solver's own over-30-minutes rule, and also covers the solo and shared case that is settled silently today.
+- One pure function finds double-bookings. Same person, two timed events, different known places, real overlap. Any overlap counts, because the solver's constraint 2b bans any overlap in different places. This includes the solo and shared case that is settled silently today.
 - Not a double-booking: all-day, ignored, cancelled, skipped or trip-suppressed events, and ride groups.
 - It runs before the silent drop, and its result is published with the schedule so every surface reads the same answer.
 - A new finding kind, `double_booked`, asks: "Sam is double-booked Thursday: soccer 5:00 or piano 5:15?" with one button per event. It appears wherever findings appear, and in the event window on phone and dashboard.

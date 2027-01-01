@@ -489,7 +489,7 @@ SCHEDULE_BLOB_FACETS = {
     'schedule.driver_calendars': ('driver_events',),
     # solver reasoning: unassigned causes, conflicts, AI notes, rule matches
     'schedule.diagnostics': ('diagnostics', 'ai_metadata', 'matched_rules',
-                             'unassigned', 'true_unassigned', 'conflicts',
+                             'unassigned', 'true_unassigned', 'double_bookings', 'conflicts',
                              'lateness_warnings', 'overridden_events',
                              'no_location', 'solving_dates'),
 }
@@ -548,6 +548,9 @@ def redact_schedule_blob(blob: dict, viewer: Optional[dict]) -> dict:
                              if calendar_event_subjects(e, members, passengers,
                                                         matched_rules=rules)
                              & allowed]
+    if 'double_bookings' in out:
+        from services.double_booking import visible_records
+        out['double_bookings'] = visible_records(out['double_bookings'], out.get('events') or [])
     return out
 
 

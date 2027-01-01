@@ -61,7 +61,6 @@ def scenario_what_is_not_a_double_booking():
         'same place': ev('piano', 17.25, 18, [SAM], ' field '),
         'different people': ev('piano', 17.25, 18, [KIM], 'Studio'),
         'no place': ev('piano', 17.25, 18, [SAM], ''),
-        'a 20 minute overlap of two solo events': ev('piano', 18.17, 19, [SAM], 'Studio'),
         'all day': ev('piano', 0, 23, [SAM], 'Studio', all_day=True),
         'canceled': ev('piano', 17.25, 18, [SAM], 'Studio', canceled=True),
         'skipped': ev('piano', 17.25, 18, [SAM], 'Studio', optional_decision='skip'),
@@ -71,6 +70,31 @@ def scenario_what_is_not_a_double_booking():
         'in the inbox': ev('piano', 17.25, 18, [SAM], 'Studio', needs_triage=True),
     }.items():
         check(db.find([a, other], PAX) == [], f'{label} is not a question')
+
+
+def scenario_any_real_overlap_asks():
+    # Constraint 2b bans ANY overlap in different places, so even 20 minutes
+    # leaves one event without a driver. It has to be a question, not an alert.
+    events = [ev('soccer', 17, 18.5, [SAM], 'Field'), ev('piano', 18.17, 19, [SAM], 'Studio')]
+    recs = db.find(events, PAX)
+    check(len(recs) == 1 and recs[0]['state'] == 'open', f'a short overlap asks too: {recs}')
+
+
+def scenario_a_default_is_not_an_answer():
+    events = [ev('piano', 17, 18, [SAM], 'Studio'), ev('soccer', 17.25, 19, [SAM, KIM], 'Field')]
+    db.settle(events, PAX, [])
+    check(by_id(events)['soccer'].not_going == [], 'nobody said Sam is not going; it is only assumed')
+
+
+def scenario_a_long_chain_still_asks_about_the_rest():
+    events = [ev('a', 14, 16, [SAM], 'One'), ev('b', 15, 18, [SAM], 'Two'),
+              ev('c', 17, 20, [SAM], 'Three'), ev('d', 19, 21, [SAM], 'Four')]
+    recs = db.settle(events, PAX, [choice(SAM, 'a', 'b')])
+    settled = [r for r in recs if r['state'] == 'settled']
+    still = [r for r in recs if r['state'] == 'open']
+    check(len(settled) == 1 and settled[0]['not_going'] == ['b'], f'a beats b: {recs}')
+    check(len(still) == 1 and [o['event_id'] for o in still[0]['options']] == ['c', 'd'],
+          f'c and d still clash, so that is its own question: {recs}')
 
 
 def scenario_the_silent_drop_now_says_so():

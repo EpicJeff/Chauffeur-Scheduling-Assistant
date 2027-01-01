@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 KINDS = ('finding', 'insight', 'thread', 'mission', 'project')
 MISSION_HISTORY_CAP = 60      # the terminal rows /api/missions/admin ships; the lane matches it
-VERBS = frozenset({'assign', 'ask', 'plan', 'prepare', 'do', 'done', 'skip',
+VERBS = frozenset({'go_to', 'assign', 'ask', 'plan', 'prepare', 'do', 'done', 'skip',
                    'research', 'draft', 'advance', 'answer', 'close', 'snooze',
                    'dismiss', 'own', 'unread', 'release', 'submit', 'verify', 'subject',
                    'approve_plan', 'run_stage'})
@@ -119,6 +119,13 @@ def _tail(kind: str, row: dict) -> list:
 
 def _options_finding(row: dict) -> list:
     out = []
+    if row.get('kind') == 'double_booked':
+        record = next((r for r in (access.cached_schedule() or {}).get('double_bookings', [])
+                       if r['key'] == row.get('subject_id') and r['state'] == 'open'), None)
+        if record:
+            for o in record['options']:
+                out.append(_opt('go_to', 'Going to ' + o['title'],
+                                {'key': record['key'], 'event_id': o['event_id']}, o['event_id']))
     if row.get('kind') == 'unassigned' and row.get('subject_id'):
         ev = _cached_event(row['subject_id'])
         if ev:
@@ -1009,6 +1016,13 @@ def _run(kind, sid, verb, p, actor, row, viewer=None) -> dict:
         else:
             storage.update_finding(sid, {'snoozed_until': time.time() + days * 86400})
         return {'status': 'success', 'message': f"Parked for {days} days.", 'days': days}
+    if verb == 'go_to':
+        from services import double_booking, findings
+        res = double_booking.choose(p['key'], p['event_id'], actor.get('id'))
+        if res.get('status') == 'success':
+            findings.resolve(sid, 'tap', member_id=actor.get('id'))
+            res['schedule_dirty'] = True
+        return res
     if verb == 'assign':
         from services.agent_tools_v2 import assign_driver_to_event_fuzzy
         res = assign_driver_to_event_fuzzy(p.get('event_name'), p.get('driver_name'), p.get('target_date'))
