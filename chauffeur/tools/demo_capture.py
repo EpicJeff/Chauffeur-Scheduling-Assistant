@@ -129,6 +129,7 @@ YARD_PIECE_HOST_SHOTS = ('twin-yard-piece-hosts',)
 OPT_IN_SHOTS += PIECE_HOST_SHOTS + YARD_PIECE_HOST_SHOTS
 OPT_IN_SHOTS += ('twin-street-editor',)
 OPT_IN_SHOTS += ('twin-cooked-viewer',)
+OPT_IN_SHOTS += ('double-booked',)
 ALL_SHOTS = SHOTS + OPT_IN_SHOTS
 PATH_WIDTH_STILLS = ('path_widths', 'path_widths_overview', 'path_widths_driveway', 'path_widths_pavers')
 ORTHO_VIEW_STILLS = ('twin-ortho-views', 'twin-ortho-views-3d', 'twin-ortho-views-top', 'twin-ortho-views-left')
@@ -377,6 +378,7 @@ SURFACE_LABELS['twin-reference-slope'] = 'stepped lawn wall and raised pool pati
 SURFACE_LABELS['twin-reference-slope-overview'] = 'reference slope and pool patio overview'
 SURFACE_LABELS.update({'twin-stairs-wallfit': 'stair wall rail through the floor band', 'twin-stairs-wallfit-up': 'trimmed stair opening from below'})
 SURFACE_LABELS.update({'twin-stairs-band-up': 'closed ceiling-to-slab band from below', 'twin-stairs-auto': 'Auto stair fitted between hall walls'})
+SURFACE_LABELS.update({'double-booked':'Double-booked question', 'double-booked-phone':'Double-booked on phone', 'double-booked-dashboard':'Double-booked on dashboard'})
 # Islands stand at plan (12, -16) and (20, -16) ft; the close pose sits between their end faces.
 ALPHA_STONE_FOCUS_CAMERA = dict(position=[4.88, 1.8, 8.8], target=[4.88, .45, 4.88])
 ALPHA_STONE_CLOSE_CAMERA = dict(position=[4.88, .9, 6.6], target=[4.88, .45, 4.88])
@@ -586,6 +588,8 @@ SURFACE_STATE = r"""({shot, final = false}) => {
     && document.querySelector('#pwa-home .ah-greeting-line')?.textContent === 'Your Demo dinner out options are ready';
   if (shot === 'argyle-home-family-week') ready = seen('#pwa-home .ah-card-host .ah-summary-days[data-scope="family"] .ah-days-block');
   if (shot === 'argyle-home-chores') ready = seen('#pwa-home .ah-card-host .ah-summary-chores');
+  if (shot === 'double-booked-phone') ready = seen('#em-double-booking [data-db-key]');
+  if (shot === 'double-booked-dashboard') ready = seen('#view-double-booking [data-db-key]');
   if (shot === 'argyle-phone-action') ready = seen('#pwa-home .pwa-phone-action');
   if (shot.startsWith('argyle-rich-')) ready = seen('#pwa-home .ah-card-host .ah-built-card');
   if (shot === 'argyle_home_built') ready = seen('#pwa-home .ah-card-host .ah-built-card');
@@ -2172,7 +2176,7 @@ def _close_room_fireplace_lamp(editor):
 
 
 def _still_names(shots):
-    return [name for shot in shots for name in (('twin-bath-vanities', 'twin-bath-card', 'twin-bath-card-lights', 'twin-bath-card-lights-each') if shot == 'twin-bath-vanities' else ('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
+    return [name for shot in shots for name in (('double-booked-phone', 'double-booked-dashboard') if shot == 'double-booked' else ('twin-bath-vanities', 'twin-bath-card', 'twin-bath-card-lights', 'twin-bath-card-lights-each') if shot == 'twin-bath-vanities' else ('twin-kitchen-fixtures', 'twin-kitchen-fixtures-card') if shot == 'twin-kitchen-fixtures' else ('twin-kitchen', 'twin-kitchen-card') if shot == 'twin-kitchen' else ('twin-island', 'twin-island-card') if shot == 'twin-island' else ('twin-built-ins', 'twin-built-ins-card', 'twin-built-ins-picker') if shot == 'twin-built-ins' else ('twin-room-fireplace', 'twin-room-fireplace-card') if shot == 'twin-room-fireplace' else
             ROOM_FIREPLACE_LAMP_SHOTS if shot == 'twin-room-fireplace-lamp' else
             PATH_WIDTH_STILLS if shot == 'path_widths' else
             ORTHO_VIEW_STILLS if shot == 'twin-ortho-views' else
@@ -3094,6 +3098,30 @@ def _capture_pages(served, data, token, out, shots):
             if name in shots:
                 setup_page(desktop)
                 _capture_fireplace_model(desktop, name, save, goto_surface)
+        if 'double-booked' in shots:
+            from tools.demo_seed import double_booked_schedule
+            question_schedule = double_booked_schedule(data['schedule'])
+            def question_route(route):
+                route.fulfill(json=question_schedule)
+            setup_page(desktop)
+            desktop.route('**/api/schedule?*', question_route)
+            goto_retry(desktop, served.url('dashboard_v2'))
+            desktop.wait_for_function("() => typeof currentData !== 'undefined' && currentData?.double_bookings?.length")
+            desktop.evaluate("() => openEventModal(currentData.double_bookings[0].options[0].event_id)")
+            desktop.locator('#view-double-booking [data-db-key]').wait_for(state='visible')
+            save(desktop, 'double-booked-dashboard')
+            desktop.unroute('**/api/schedule?*', question_route)
+            with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
+                    device_scale_factor=2, is_mobile=True, has_touch=True,
+                    reduced_motion='reduce', timezone_id=DEMO_TIMEZONE, service_workers='block') as phone:
+                page = phone.new_page()
+                setup_page(page, view='family')
+                page.route('**/api/schedule?*', question_route)
+                goto_retry(page, served.url('app'))
+                page.wait_for_function("() => typeof scheduleData !== 'undefined' && scheduleData?.double_bookings?.length")
+                page.evaluate("() => { const o = scheduleData.double_bookings[0].options[0]; openEventModal(encodeURIComponent(JSON.stringify({id:o.event_id,title:o.title,timeStr:formatTime(o.start),location:o.location}))); }")
+                page.locator('#em-double-booking [data-db-key]').wait_for(state='visible')
+                save(page, 'double-booked-phone')
         if 'my-day' in shots:
             with desktop.context.browser.new_context(viewport=dict(width=390, height=844),
                     device_scale_factor=2, is_mobile=True, has_touch=True,

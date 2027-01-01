@@ -383,6 +383,7 @@ body.ha-theme #simple-event-modal .glass-panel {
             <!-- Modal Body -->
             <div class="p-6 space-y-6 overflow-y-auto custom-scrollbar flex-1">
                 <!-- Status Banner -->
+                <div id="modal-double-booking"></div>
                 <div id="modal-status-banner" class="hidden rounded-lg p-3 text-sm font-semibold flex items-center gap-2"></div>
                 
                 <div class="grid grid-cols-2 gap-4">
@@ -689,7 +690,7 @@ function _calOptions(inst) {
                 eventContent: function(arg) {
                     const props = arg.event.extendedProps;
                     const isMonth = arg.view.type === 'dayGridMonth';
-                    const isUnassigned = props.isUnassigned;
+                    const isUnassigned = props.isUnassigned && !props.nobodyGoing && !props.gapExplained;
                     const isErrand = props.isErrand;
                     
                     let outerWrap = document.createElement('div');
@@ -775,6 +776,7 @@ function _calOptions(inst) {
                             mBadge.innerText = 'Errand';
                         }
                         outerWrap.appendChild(mBadge);
+                        _attendanceNote(outerWrap, props);
                         return { domNodes: [outerWrap] };
                     }
 
@@ -825,6 +827,7 @@ function _calOptions(inst) {
                             compactBadge.innerText = 'Errand';
                         }
                         outerWrap.appendChild(compactBadge);
+                        _attendanceNote(outerWrap, props);
                         return { domNodes: [outerWrap] };
                     }
 
@@ -905,6 +908,7 @@ function _calOptions(inst) {
                         outerWrap.appendChild(locRow);
                     }
 
+                    _attendanceNote(outerWrap, props);
                     return { domNodes: [outerWrap] };
                 },
 
@@ -1183,6 +1187,21 @@ function _mergeTripPax(props, more) {
 // differently depending on which surface you tapped from: a practice window
 // gave you the session on the phone's Family tab and a bare event dialog on
 // the Family Day card, and a trip gave you an editor.
+// Who is not going, on every shape of calendar tile.
+function _attendanceNote(wrap, props) {
+    const names = props.notGoingNames || [];
+    const asked = props.doubleBooked && !props.nobodyGoing;
+    if (!props.nobodyGoing && !names.length && !asked) return;
+    const note = document.createElement('span');
+    // A solid chip like the driver's: loose text disappears on a coloured tile.
+    note.className = 'font-bold text-white rounded shrink-0 w-fit text-[0.56rem] leading-none px-1 py-0.5 '
+        + (asked ? 'bg-amber-700' : 'bg-black/60');
+    note.textContent = asked ? 'Double-booked'
+        : props.nobodyGoing ? 'Not going' : names.join(', ') + ' not going';
+    wrap.appendChild(note);
+    if (props.nobodyGoing) wrap.style.opacity = '0.6';
+}
+
 function _typedDetailsHtml(props) {
     const directions = props.location && !props.isSchool
         ? '<a id="modal-directions" hidden style="min-height:48px" class="hidden mt-3 w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-teal-600 text-white text-sm font-bold"><span aria-hidden="true">➤</span> Directions</a>' : '';
@@ -1322,7 +1341,16 @@ async function _startPracticeSession(w) {
 // passes plain event objects (start/end as ISO strings) — both normalized
 // here. The dialog itself is emitted once per page by this include.
 function _openEventDetails(inst, evObj) {
-    const props = evObj.extendedProps;
+    const props = evObj.extendedProps || {};
+    const dbData = props.doubleBookingData || {};
+    const dbRecords = window.DoubleBooking ? DoubleBooking.recordsFor(dbData, evObj.id) : [];
+    const db = document.getElementById('modal-double-booking');
+    if (db && window.DoubleBooking) {
+        db.innerHTML = dbRecords.map(r => DoubleBooking.panelHtml(r, {canAnswer:DoubleBooking.canAnswer(DoubleBooking.pageRole(dbData))})).join('');
+        DoubleBooking.bind(db, {data:dbData, base:inst.opts.base || window.chfBase || '',
+            headers:() => ({'X-Member-Token':window.chfPersonToken ? window.chfPersonToken() : ''}),
+            onChange:() => { if (props.onDoubleBookingChange) return props.onDoubleBookingChange(); if (inst.agendaActive) return _renderAgenda(inst); if (inst.cal) return inst.cal.refetchEvents(); }});
+    }
     const ev = {
         id: evObj.id,
         title: evObj.title,
@@ -1445,6 +1473,10 @@ function _openEventDetails(inst, evObj) {
                 <span class="text-white/40 text-xs">Nobody in this house is driving it${_aPhone}</span>
             </div>
         `;
+    } else if (props.nobodyGoing) {
+        driverContainer.textContent = 'Not going';
+    } else if (props.gapExplained) {
+        driverContainer.innerHTML = '<span class="text-amber-400 text-sm">Waiting for an answer</span>';
     } else if (props.isUnassigned) {
         driverContainer.innerHTML = `<span class="text-red-400 font-bold italic">\u26a0\ufe0f Needs Driver</span>`;
     } else if (props.isPractice) {
@@ -1477,7 +1509,10 @@ function _openEventDetails(inst, evObj) {
     }
 
     const banner = document.getElementById('modal-status-banner');
-    if (props.ignored) {
+    if (props.nobodyGoing || props.gapExplained) {
+        // The double-booked panel above already says it.
+        banner.className = 'hidden';
+    } else if (props.ignored) {
         banner.className = 'rounded-lg p-3 text-sm font-bold flex items-center gap-2 bg-gray-500/20 text-gray-300 border border-gray-500/30 mb-4';
         banner.textContent = 'Shown on the calendar, never driven.';
     } else if (props.tripSuppressed) {
@@ -1504,6 +1539,12 @@ function _openEventDetails(inst, evObj) {
         banner.className = 'hidden';
     }
 
+    if (db && (props.notGoingNames || []).length && !props.nobodyGoing) {
+        const note = document.createElement('p');
+        note.className = 'text-xs text-gray-400 mb-4';
+        note.textContent = props.notGoingNames.join(', ') + ' not going';
+        db.appendChild(note);
+    }
     const prepContainer = document.getElementById('modal-prep-container');
     if (props.prep && props.prep.length > 0) {
         prepContainer.classList.remove('hidden');
@@ -2045,6 +2086,21 @@ async function buildCalendarEvents(startStr, endStr, opts = {}) {
                             });
                         }
                         
+                        if (window.DoubleBooking) eventsMap.forEach((item, id) => {
+                            const source = (data.events || []).find(e => e.id === id)
+                                || (data.events || []).find(e => (e.original_event_id || e.id.replace(/_(dropoff|pickup)$/, '').split('_unrolled_')[0]) === id);
+                            if (!source) return;
+                            const props = item.extendedProps;
+                            props.doubleBookingData = {double_bookings:data.double_bookings || [], events:data.events || [], members:data.members || [], passengers:data.passengers || []};
+                            props.notGoingNames = DoubleBooking.notGoing(source, data);
+                            props.nobodyGoing = source.optional_decision === 'skip' && (source.not_going || []).length > 0;
+                            props.doubleBooked = DoubleBooking.recordsFor(data, source).some(r => r.state === 'open');
+                            const gaps = (data.events || []).filter(e => true_unassigned.includes(e.id)
+                                && (e.id === id || (e.original_event_id || e.id.replace(/_(dropoff|pickup)$/, '').split('_unrolled_')[0]) === id));
+                            props.gapExplained = gaps.length > 0 && gaps.every(e => DoubleBooking.explainsUnassigned(e, data));
+                            if (props.nobodyGoing) { props.isUnassigned = false; props.isConflict = false; props.driverName = null; }
+                        });
+
                         // Populate legend data. People first: the legend is the
                         // family, not the roster of solver roles — someone who
                         // drives themselves and chauffeurs nobody has no driver

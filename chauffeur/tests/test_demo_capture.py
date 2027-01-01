@@ -4688,6 +4688,7 @@ try {
         inventory.extend(demo.WALL_FIT_SHOTS)
         at=inventory.index('twin-room-fireplace')
         inventory[at:at]=demo.PIECE_HOST_SHOTS
+        inventory.extend(['double-booked', 'double-booked-phone', 'double-booked-dashboard'])
         self.assertEqual(list(demo.SURFACE_LABELS), inventory)
         self.assertEqual(demo.SURFACE_LABELS['library-models'], 'model library')
         self.assertEqual(demo.SURFACE_LABELS['library-anchor-rotation'], 'Library anchor rotation')

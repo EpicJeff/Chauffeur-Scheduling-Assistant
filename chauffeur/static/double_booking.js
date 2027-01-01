@@ -1,0 +1,113 @@
+// One question and one answer path on every schedule surface.
+window.DoubleBooking = (() => {
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
+    c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+  const leg = id => String(id || '').replace(/_(dropoff|pickup)$/, '');
+  const root = id => leg(id).split('_unrolled_')[0];
+  function recordsFor(data, eventId) {
+    data = data || {};
+    const event = typeof eventId === 'object' ? eventId
+      : (data.events || []).find(e => e.id === eventId);
+    const id = event ? event.original_event_id || event.id : eventId;
+    const records = data.double_bookings || [];
+    // An exact occurrence wins before falling back to an unrolled parent.
+    const exact = records.filter(r => (r.options || []).some(o => leg(o.event_id) === leg(id)));
+    return exact.length ? exact : records.filter(r => (r.options || []).some(o => root(o.event_id) === root(id)));
+  }
+  function panelHtml(record, {canAnswer = false} = {}) {
+    const r = record, options = r.options || [], name = esc(r.person_name);
+    const button = (action, label, id = '') => canAnswer
+      ? `<button type="button" data-db-action="${action}" data-event-id="${esc(id)}" class="text-xs font-bold px-3 py-1.5 rounded-lg bg-blue-600 text-white disabled:opacity-50">${label}</button>` : '';
+    let body;
+    if (r.state === 'settled') {
+      const picked = options.find(o => o.event_id === r.picked);
+      const dropped = options.filter(o => (r.not_going || []).includes(o.event_id));
+      body = `<p>${name} is going to ${esc(picked && picked.title)}${dropped.length ? ', not ' + dropped.map(o => esc(o.title)).join(', ') : ''}.</p>${button('undo', 'Undo')}`;
+    } else {
+      const day = new Date(r.date + 'T12:00:00').toLocaleDateString('en-US', {weekday:'long'});
+      body = `<p>Which one is ${name} going to on ${esc(day)}?</p><div class="flex flex-wrap gap-2">`
+        + options.map(o => {
+          const time = new Date(o.start).toLocaleTimeString('en-US', {hour:'numeric', minute:'2-digit'});
+          const label = `Going to ${esc(o.title)} · ${esc(time)}`;
+          return canAnswer ? button('choose', label, o.event_id) : `<p>${label}</p>`;
+        }).join('') + '</div>';
+      if ((r.assumed || []).length) {
+        const attending = options.filter(o => !r.assumed.includes(o.event_id));
+        body += `<p>For now ${name} is down for ${attending.map(o => esc(o.title)).join(', ')}.</p>`;
+      }
+    }
+    return `<section data-db-key="${esc(r.key)}" data-can-answer="${!!canAnswer}" class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 mb-4 space-y-3" aria-live="polite"><h4 class="font-bold text-amber-400">Double-booked</h4>${body}${canAnswer && r.state !== 'settled' ? `<p class="text-xs text-gray-400">Only ${name}, only this day. Drivers are planned again. Nobody is messaged.</p>` : ''}</section>`;
+  }
+  function bind(el, {data, base = '', headers = {}, onChange} = {}) {
+    if (!el) return;
+    const pending = new Set();
+    el.onclick = async e => {
+      const b = e.target.closest('[data-db-action]');
+      if (!b || !el.contains(b)) return;
+      const panel = b.closest('[data-db-key]');
+      if (!panel || panel.dataset.canAnswer !== 'true' || pending.has(panel)) return;
+      pending.add(panel);
+      const buttons = Array.from(panel.querySelectorAll('button'));
+      buttons.forEach(btn => { btn.disabled = true; });
+      let record;
+      const tell = msg => { if (window.showGlobalAlert) window.showGlobalAlert(msg); };
+      try {
+        const res = await fetch(`${base}api/double-bookings/${encodeURIComponent(panel.dataset.dbKey)}/${b.dataset.dbAction === 'undo' ? 'undo' : 'choose'}`, {
+          method:'POST', headers:{'Content-Type':'application/json', ...(typeof headers === 'function' ? headers() : headers)},
+          body:JSON.stringify(b.dataset.dbAction === 'undo' ? {} : {event_id:b.dataset.eventId})
+        });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.detail || 'Could not save the answer.');
+        record = out.record;
+        if (data && Array.isArray(data.double_bookings)) {
+          const i = data.double_bookings.findIndex(r => r.key === record.key);
+          if (i >= 0) data.double_bookings[i] = record;
+        }
+        panel.outerHTML = panelHtml(record, {canAnswer:true});
+        if (out.message) tell(out.message);
+      } catch (err) { tell(err.message); }
+      finally { pending.delete(panel); buttons.forEach(btn => { btn.disabled = false; }); }
+      if (record && onChange) await onChange(record);
+    };
+  }
+  function notGoing(ev, data) {
+    return (ev.not_going || []).map(id => ((data || {}).passengers || []).find(p => String(p.id) === String(id)))
+      .filter(Boolean).map(p => p.name);
+  }
+  function explainsUnassigned(ev, data) {
+    const covered = new Set();
+    for (const field of ['assignments', 'ghost_assignments', 'assist_assignments']) {
+      Object.entries(data[field] || {}).forEach(([id, value]) => { if (value && value !== 'unassigned') covered.add(id); });
+    }
+    const legs = {};
+    (data.events || []).forEach(e => {
+      if (['dropoff', 'pickup'].includes(e.event_type) && e.original_event_id)
+        (legs[e.original_event_id] ||= []).push(e.id);
+    });
+    Object.entries(legs).forEach(([id, ids]) => { if (ids.every(i => covered.has(i))) covered.add(id); });
+    const explained = new Set();
+    recordsFor(data, ev).filter(r => r.state === 'open').forEach(r => {
+      const option = r.options.find(o => leg(o.event_id) === leg(ev.original_event_id || ev.id));
+      if (option && (option.conflicts_with || []).some(id => covered.has(id)
+          && !(r.assumed || []).includes(id) && !(r.not_going || []).includes(id))) explained.add(String(r.person_id));
+    });
+    const people = new Set((ev.calendar_ids || []).map(String));
+    (data.passengers || []).forEach(p => {
+      if ((p.calendar_ids || []).some(id => people.has(String(id)))) {
+        (p.calendar_ids || []).forEach(id => people.delete(String(id))); people.add(String(p.id));
+      }
+    });
+    return people.size > 0 && [...people].every(id => explained.has(id));
+  }
+  function canAnswer(role) {
+    const q = new URLSearchParams(window.location.search);
+    return ['parent', 'adult'].includes(role) && q.get('panel') !== 'true' && q.get('kiosk') !== 'true';
+  }
+  function pageRole(data) {
+    const session = window.chfAdminSession && window.chfAdminSession();
+    if (session) return session.role || ((data || {}).members || []).find(m => m.id === session.id)?.role || 'parent';
+    const id = window.chfPersonId && window.chfPersonId();
+    return ((data || {}).members || []).find(m => m.id === id)?.role;
+  }
+  return {escape:esc, recordsFor, panelHtml, bind, notGoing, canAnswer, pageRole, explainsUnassigned};
+})();

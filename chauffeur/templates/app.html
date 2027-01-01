@@ -188,6 +188,7 @@
     {% include 'components/hero_card.html' %}
     {% include 'components/agenda_row.html' %}
     <script defer src="{{ 'static/situations.js'|ver }}"></script>
+    <script defer src="{{ 'static/double_booking.js'|ver }}"></script>
     <script defer src="{{ 'static/errand_steer.js'|ver }}"></script>
     <link rel="stylesheet" href="{{ 'static/pwa_child_shell.css'|ver }}">
     <script defer src="{{ 'static/pwa_child_shell.js'|ver }}"></script>
@@ -3978,7 +3979,7 @@
             const canWrite = ['parent', 'adult'].includes(currentMemberRole());
             wrap.innerHTML = '<div class="text-xs font-black uppercase tracking-widest text-violet-400 px-1">Needs you</div><div id="mind-lane" class="space-y-2"></div>';
             window.Situations.render(document.getElementById('mind-lane'), mindSituations, {
-                apiBase, canWrite, readOnly: false, memberId: selectedMemberId, onChange: fetchMind, navigate: phoneOpenRecord });
+                apiBase, canWrite, readOnly: false, memberId: selectedMemberId, onChange: (verb) => { fetchMind(); if (verb === 'go_to') fetchSchedule(false, true); }, navigate: phoneOpenRecord });
         }
 
         let proposalsData = [];
@@ -6073,10 +6074,15 @@
             if (card.kind === 'project') return renderProjectCard(card);
             if (card.kind !== 'action_proposal') return '';
             let footer;
-            if (card.status === 'proposed' && (card.actions || []).length) {
+            const mayChoose = card.action_type !== 'choose_double_booking'
+                || (window.DoubleBooking && DoubleBooking.canAnswer(currentMemberRole()));
+            if (card.status === 'proposed' && (card.actions || []).length && mayChoose) {
                 footer = `<div class="flex gap-2 mt-2">` + card.actions.map(a =>
-                    `<button onclick="actOnProposal('${card.proposal_id}','${a.act}')" class="px-3 py-1 rounded-lg text-xs font-semibold ${a.style === 'primary' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-200'}">${mfEscape(a.label)}</button>`
+                    `<button data-proposal-id="${mfEscape(card.proposal_id)}" data-proposal-act="${mfEscape(a.act)}" onclick="actOnProposal(this.dataset.proposalId,this.dataset.proposalAct)" class="px-3 py-1 rounded-lg text-xs font-semibold ${a.style === 'primary' ? 'bg-blue-600 text-white' : 'bg-gray-700 text-gray-200'}">${mfEscape(a.label)}</button>`
                 ).join('') + `</div>`;
+            } else if (!mayChoose && card.status === 'proposed') {
+                footer = (card.actions || []).filter(a => a.act.startsWith('choose:'))
+                    .map(a => `<p class="text-xs mt-2">${mfEscape(a.label)}</p>`).join('');
             } else {
                 const label = card.status === 'approved' ? '✓ Approved' : (card.status === 'dismissed' ? 'Dismissed' : card.status);
                 footer = `<div class="text-xs mt-1 ${card.status === 'approved' ? 'text-green-400' : 'text-gray-500'}">${mfEscape(label)}</div>`;
@@ -6589,6 +6595,7 @@
                     pwaBuiltUpdateProposalSlots(proposalId, data);
                 }
                 if (typeof refreshThread === 'function') await refreshThread();
+                if (act.startsWith('choose:') && res.ok && data?.status !== 'error') await fetchSchedule(false, true);
                 announce(!res.ok || ['error', 'refused'].includes(data?.status) ? 'error' : data?.status || 'done');
                 return data;
             } catch (e) {
@@ -10333,6 +10340,14 @@
         function openEventModal(titleStr) {
             const ev = JSON.parse(decodeURIComponent(titleStr));
             document.getElementById('em-title').textContent = ev.title;
+            const db = document.getElementById('em-double-booking');
+            if (db && window.DoubleBooking) {
+                const records = DoubleBooking.recordsFor(scheduleData, ev.id);
+                db.innerHTML = records.map(r => DoubleBooking.panelHtml(r, {canAnswer: DoubleBooking.canAnswer(currentMemberRole())})).join('');
+                DoubleBooking.bind(db, {data:scheduleData, base:apiBase,
+                    headers:() => ({'X-Member-Token':memberToken()}), onChange:() => fetchSchedule(false, true)});
+            }
+
             document.getElementById('em-time').textContent = ev.timeStr;
             document.getElementById('em-location').textContent = ev.location || 'No location provided';
             document.getElementById('em-passengers').innerHTML = ev.passengerHtml || '<span class="text-gray-500 italic">None</span>';
@@ -10612,6 +10627,7 @@
                 if (!card) {
                     card = {
                         id: baseId, title, isTrip,
+                        not_going: ev.not_going || [], optional_decision: ev.optional_decision,
                         start: ev.start, end: ev.end,
                         allDay: !!ev.all_day || isTrip,
                         location: ev.location,
@@ -10718,7 +10734,38 @@
                 .join('');
         }
 
-        function familyDriverChips(card) {
+        function familyDriverChips(card, attendanceOnly = false) {
+            if (window.DoubleBooking) {
+                if (card.optional_decision === 'skip' && (card.not_going || []).length)
+                    return '<span class="text-xs text-gray-400">Not going</span>';
+            }
+            // The question replaces the alarm only when it explains the gap.
+            // A covered event keeps its driver, a real gap keeps its red chip.
+            const dbChip = window.DoubleBooking && DoubleBooking.recordsFor(scheduleData, card.id).some(r => r.state === 'open')
+                ? '<span class="px-2 py-0.5 text-xs font-bold rounded-full bg-amber-500/20 text-amber-400">Double-booked</span>' : '';
+            if (attendanceOnly || (dbChip && familyGapExplained(card))) return dbChip;
+            return dbChip + familyRideChips(card);
+        }
+
+        // The same answer in words, for rows that have no room for chips.
+        function familyAttendanceNote(card) {
+            if (!window.DoubleBooking) return '';
+            if (card.optional_decision === 'skip' && (card.not_going || []).length) return 'Not going';
+            if (DoubleBooking.recordsFor(scheduleData, card.id).some(r => r.state === 'open')) return 'Double-booked';
+            const names = DoubleBooking.notGoing(card, scheduleData);
+            return names.length ? names.join(', ') + ' not going' : '';
+        }
+
+        function familyGapExplained(card) {
+            const gaps = (scheduleData.true_unassigned || []).filter(id =>
+                id === card.id || (card.legs || []).some(l => l.id === id));
+            return !!card.isUnassigned && gaps.length > 0 && gaps.every(id => {
+                    const ev = (scheduleData.events || []).find(e => e.id === id);
+                    return !!ev && DoubleBooking.explainsUnassigned(ev, scheduleData);
+                });
+        }
+
+        function familyRideChips(card) {
             const carIcon = `<svg class="w-3 h-3" fill="currentColor" viewBox="0 0 24 24"><path d="M18.92 6.01C18.72 5.42 18.16 5 17.5 5h-11c-.66 0-1.21.42-1.42 1.01L3 12v8c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-1h12v1c0 .55.45 1 1 1h1c.55 0 1-.45 1-1v-8l-2.08-5.99zM6.85 7h10.29l1.08 3.11H5.77L6.85 7zM19 17H5v-5h14v5z"/></svg>`;
             const driverChip = (id, label) => {
                 const d = driversData.find(x => x.id === id);
@@ -10828,15 +10875,18 @@
             // gap she cannot close. (S13 drives this from the delivered
             // scope map; until then the retiring heuristic stands in.)
             const keepingUpCard = isKeepingUpAdult();
-            const driverChips = keepingUpCard ? '' : familyDriverChips(card);
+            const driverChips = familyDriverChips(card, keepingUpCard);
             // The conflict's actual cause, when every blocked driver shares
             // one ("Passenger cannot travel from/to '…' in time") — the chip
             // alone reads as a driver problem, and it is not one. Rides with
             // the driver facet: it explains an assignment gap.
-            const conflictNote = (!keepingUpCard && card.isConflict)
+            const dbExplains = window.DoubleBooking && familyGapExplained(card);
+            const notGoingNames = window.DoubleBooking ? DoubleBooking.notGoing(card, scheduleData) : [];
+            const notGoingLine = notGoingNames.length ? `<div class="text-xs text-gray-400">${mfEscape(notGoingNames.join(', '))} not going</div>` : '';
+            const conflictNote = ((!keepingUpCard && card.isConflict && !dbExplains)
                 ? `<div class="text-xs text-amber-400/90 font-semibold mb-2">${mfEscape(card.conflictReason
                     || "Every driver is blocked for this event — assigning one won't fix it.")}</div>`
-                : '';
+                : '') + notGoingLine;
 
             const legsData = keepingUpCard ? [] : [...(card.legs || [])]
                 .sort((a, b) => new Date(a.start) - new Date(b.start))
@@ -10859,6 +10909,7 @@
                        + conflictNote),
                 isErrand: card.isErrand,
                 why: card.why || null,
+                note: familyAttendanceNote(card),
                 driverIds: Array.from(card.driverIds || []),
                 calendarIds: card.calendarIds || [],
                 color,
@@ -10871,10 +10922,14 @@
             };
             const evDataStr = encodeURIComponent(JSON.stringify(eventData));
 
-            if (pwaIsAdult() || pwaChildStage()) return pwaEventRow(eventData, card.start, isPast, paxBadges + driverChips,
-                conflictNote + prepPillsHtml(prepItemsFor(card.id)));
+            const nobodyGoing = card.optional_decision === 'skip' && (card.not_going || []).length;
+            if (pwaIsAdult() || pwaChildStage()) {
+                const row = pwaEventRow(eventData, card.start, isPast, paxBadges + driverChips,
+                    conflictNote + prepPillsHtml(prepItemsFor(card.id)));
+                return nobodyGoing ? `<div class="opacity-60">${row}</div>` : row;
+            }
             return `
-                <div class="mb-3 rounded-xl border bg-gray-900 border-gray-800 active:bg-gray-800 cursor-pointer relative overflow-hidden transition-colors ${isPast ? 'opacity-40' : ''} ${card.suppressed ? 'border-dashed' : ''}"
+                <div class="mb-3 rounded-xl border bg-gray-900 border-gray-800 active:bg-gray-800 cursor-pointer relative overflow-hidden transition-colors ${isPast || nobodyGoing ? 'opacity-40' : ''} ${card.suppressed ? 'border-dashed' : ''}"
                     onclick="openEventModal('${evDataStr.replace(/'/g, "\\'")}')">
                     <div class="absolute left-0 top-0 bottom-0 w-1.5" style="background-color: ${color}"></div>
                     <div class="p-4 pl-5">
@@ -11834,6 +11889,7 @@
                         </path>
                     </svg></button>
             </div>
+            <div id="em-double-booking"></div>
             <p id="em-time" class="text-blue-400 font-bold mb-4">Time</p>
             <p id="em-why" class="text-sm text-indigo-300 mb-3" style="display:none"></p>
             <div class="mb-4">

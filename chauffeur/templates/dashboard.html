@@ -137,6 +137,7 @@
 
                     <div id="modal-view-body" class="flex-1 min-h-0 overflow-y-auto px-8 py-6">
                     <div id="modal-main">
+                    <div id="view-double-booking"></div>
                     <div class="space-y-4 text-lg">
                         <div class="flex items-center text-gray-300">
                             <svg class="w-5 h-5 mr-3 text-gray-500" fill="none" stroke="currentColor"
@@ -1124,6 +1125,16 @@
             const clicked = currentEventsMap[eventId];
             const ev = wholeEventForModal(clicked);
             if (!ev) return;
+            const dbRecords = window.DoubleBooking ? DoubleBooking.recordsFor(currentData, clicked) : [];
+            const dbExplains = window.DoubleBooking && DoubleBooking.explainsUnassigned(clicked, currentData);
+            const db = document.getElementById('view-double-booking');
+            if (db && window.DoubleBooking) {
+                db.innerHTML = dbRecords.map(r => DoubleBooking.panelHtml(r, {canAnswer: !isReadOnly && !isKiosk && DoubleBooking.canAnswer(DoubleBooking.pageRole(currentData))})).join('');
+                DoubleBooking.bind(db, {data:currentData,
+                    headers:() => ({'X-Member-Token':window.chfPersonToken ? window.chfPersonToken() : ''}),
+                    onChange:() => fetchSchedule(true, false, false, true)});
+            }
+
             document.getElementById('ignore-event-btn').textContent = ev.ignored ? 'Undo Ignore' : 'Ignore Event';
 
             // A deal found for the PREVIOUS event must not linger onto this one.
@@ -1306,7 +1317,7 @@
 
             const diagnosticsSection = document.getElementById('diagnostics-section');
             const diagnosticsList = document.getElementById('diagnostics-list');
-            if (currentData.diagnostics && currentData.diagnostics[eventId]) {
+            if (!dbExplains && currentData.diagnostics && currentData.diagnostics[eventId]) {
                 const diag = currentData.diagnostics[eventId];
                 const reasonsHtml = Object.entries(diag).map(([driverId, reasonObj]) => {
                     const dName = currentData.drivers?.find(d => d.id === driverId)?.name || driverId;
@@ -1426,7 +1437,7 @@
 
             // Unassigned details
             const isUnassigned = currentData.unassigned && currentData.unassigned.includes(eventId);
-            if (isUnassigned) {
+            if (isUnassigned && !dbExplains) {
                 const diag = (currentData.diagnostics && currentData.diagnostics[eventId]) ? currentData.diagnostics[eventId] : {};
                 const diagEntries = Object.entries(diag);
                 let diagContent = '<p class="text-sm text-yellow-700 italic mb-2">No diagnostic data available.</p>';
@@ -1482,7 +1493,7 @@
                 const uncovered = !!(currentData.diagnostics && currentData.diagnostics[eventId])
                     && !assignmentsMap[eventId];
                 findAWaySection.classList.toggle('hidden',
-                    !uncovered || isKiosk || isReadOnly);
+                    !uncovered || dbExplains || isKiosk || isReadOnly);
             }
 
             // Matched Rules
