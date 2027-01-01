@@ -749,11 +749,12 @@ function pwaBriefDaySection(data, routineData, programItems, dateStr) {
     }
     const rest = document.createElement('div'); rest.innerHTML = programItems.rest;
     rail.append(...rest.children);
-    const rows = pwaRowsFromDom(rail), timed = rows.filter(r => r.start && r.kind !== 'task');
+    const rows = pwaRowsFromDom(rail), attending = rows.filter(r => !r.notGoing);
+    const timed = attending.filter(r => r.start && r.kind !== 'task');
     const starts = timed.map(r => new Date(r.start).getTime()).filter(Number.isFinite);
     const ends = timed.map(r => new Date(r.end).getTime()).filter(Number.isFinite);
     const heading = document.createElement('h3');
-    heading.textContent = `Your day${rows.length ? ` · ${rows.length} ${rows.length === 1 ? 'thing' : 'things'}` : ''}${starts.length && ends.length
+    heading.textContent = `Your day${attending.length ? ` · ${attending.length} ${attending.length === 1 ? 'thing' : 'things'}` : ''}${starts.length && ends.length
         ? ` · ${formatTime(new Date(Math.min(...starts)).toISOString())} – ${formatTime(new Date(Math.max(...ends)).toISOString())}` : ''}`;
     section.append(heading);
     pane.replaceChildren(); pane.className = 'pwa-brief-pane'; pane.dataset.pwaBriefPane = dateStr;

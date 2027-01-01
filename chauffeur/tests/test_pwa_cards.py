@@ -57,6 +57,8 @@ const drive = (h, m, h2, m2, id, title) => ({kind: 'drive', start: at(h, m), end
     eventId: id, state: '', allDay: false});
 const event = (h, m, h2, m2, title) => ({kind: 'event', start: at(h, m), end: at(h2, m2), title, state: '',
     allDay: false});
+assert = require('assert');
+assert.deepStrictEqual(pwaGreetingCandidates({rows:[{...drive(14,40,15,20,'declined','Declined'),notGoing:true}]}, NOW), pwaGreetingCandidates({}, NOW));
 out.g = {
   empty: pwaGreetingCandidates({}, NOW),
   empty_null_sugg: pwaGreetingCandidates({suggestion: null}, NOW),

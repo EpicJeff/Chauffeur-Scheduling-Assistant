@@ -47,6 +47,41 @@ def member_day_cases():
             storage.optional_decisions_table.truncate()
     return cases
 
+def scenario_unrolled_copies():
+    import main
+    from services import access, leave_by
+    payloads = []
+    for split in (False, True):
+        events = solo_pair()
+        events[1].id = 'piano_unrolled_0'
+        events[1].original_event_id = 'piano'
+        sibling = events[1].model_copy(deep=True, update={'id':'piano_unrolled_1','calendar_ids':[KIM]})
+        peer = events[0].model_copy(deep=True, update={'id':'soccer_unrolled_1','original_event_id':'soccer','calendar_ids':[KIM]})
+        events += [sibling, peer]
+        records = db.settle(events, PAX, [choice(SAM, 'soccer', 'piano'), choice(KIM, 'soccer', 'piano')])
+        check(records[0]['state'] == 'settled', 'real copy answer settles')
+        if split:
+            events += [events[1].model_copy(update={'id':'piano_unrolled_0_'+leg,
+                'original_event_id':'piano_unrolled_0', 'event_type':leg}) for leg in ('dropoff','pickup')]
+        cache = cache_for(events, records, {'soccer':'d'}, passengers=[p.model_dump() for p in PAX])
+        member = {'id':'copy-member', 'role':'adult', 'passenger_id':SAM}
+        with (mock.patch.object(storage, 'get_member', return_value=member),
+              mock.patch.object(storage, 'get_all_passengers', return_value=cache['passengers']),
+              mock.patch.object(access, 'cached_schedule', return_value=cache),
+              mock.patch.object(storage, 'get_member_by_driver_id', return_value={'id':'driver','name':'Driver'}),
+              mock.patch.object(leave_by, 'for_run', return_value={'leave_at':events[0].start.isoformat()})):
+            day = main.member_day(member['id'], DAY.date().isoformat())
+        ride = next(r for r in day['rides'] if r['id']=='piano_unrolled_0')
+        check(ride['not_going']==[SAM], 'copy parent declined')
+        check(all(l['not_going']==[SAM] for l in ride['legs']), 'copy legs declined')
+        check(day['launch']['event_id']=='soccer', 'launch uses picked occurrence')
+        payloads.append({'schedule':cache,'ride':ride,'key':records[0]['key']})
+    source = function_body((ROOT/'templates/app.html').read_text(encoding='utf-8'), 'declinedBookingRecord')
+    script = "global.window=global;require(process.argv[1]);let scheduleData;" + source
+    script += "for(const p of "+json.dumps(payloads)+"){scheduleData=p.schedule;require('assert').equal(declinedBookingRecord(p.ride.id,p.ride.not_going).key,p.key);require('assert').equal(DoubleBooking.recordsFor(scheduleData,p.ride.id).length,1,'exact copy wins over sibling');}"
+    subprocess.run(['node','-e',script,str(ROOT/'static/double_booking.js')],check=True)
+
+
 def scenario_attendance_consumers():
     import main
     from services import access, bus, leave_by
@@ -290,6 +325,7 @@ assert(elements['diagnostics-list'].innerHTML.includes('Drop Sam'));
     print(result.stdout)
 
 if __name__ == '__main__':
+    scenario_unrolled_copies(); print('ok unrolled copies')
     scenario_attendance_consumers(); print('ok attendance consumers')
     scenario_other_rider_and_viewer(); print('ok rider and viewer')
     scenario_declined_trip_digest(); print('ok declined trip digest')

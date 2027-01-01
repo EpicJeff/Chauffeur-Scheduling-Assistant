@@ -64,7 +64,7 @@ def scenario_wall_contacts_are_only_drawing_fields():
 def scenario_shared_rules():
     cases = json.loads((ROOT / 'tests/double_booking_cases.json').read_text())
     for c in cases:
-        check(db.explains_unassigned('gap', c['data']) == c['expected'], c['name'])
+        check(db.explains_unassigned(c['data']['events'][0]['id'], c['data']) == c['expected'], c['name'])
     subprocess.run(['node','-e', "global.window=global; require(process.argv[1]); const cases=require(process.argv[2]); for(const c of cases) require('assert').equal(DoubleBooking.explainsUnassigned(c.data.events[0],c.data),c.expected,c.name);", str(ROOT/'static/double_booking.js'), str(ROOT/'tests/double_booking_cases.json')], check=True)
 
 def scenario_no_main_cache():

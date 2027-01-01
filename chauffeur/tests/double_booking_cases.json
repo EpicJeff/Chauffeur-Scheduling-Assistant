@@ -800,5 +800,210 @@
         }
       ]
     }
+  },
+  {
+    "name": "unsplit copy declined",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_0",
+          "calendar_ids": [
+            "p"
+          ],
+          "original_event_id": "gap"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "settled",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ],
+          "not_going": [
+            "gap_unrolled_0"
+          ],
+          "picked": "other"
+        }
+      ]
+    }
+  },
+  {
+    "name": "unsplit copy open",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_0",
+          "calendar_ids": [
+            "p"
+          ],
+          "original_event_id": "gap"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "other rider copy alarm",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_1",
+          "calendar_ids": [
+            "different"
+          ],
+          "original_event_id": "gap"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "settled",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ],
+          "not_going": [
+            "gap_unrolled_0"
+          ],
+          "picked": "other"
+        }
+      ]
+    }
+  },
+  {
+    "name": "split copy declined",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_0_dropoff",
+          "calendar_ids": [
+            "p"
+          ],
+          "original_event_id": "gap_unrolled_0",
+          "event_type": "dropoff"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "settled",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ],
+          "not_going": [
+            "gap_unrolled_0"
+          ],
+          "picked": "other"
+        }
+      ]
+    }
   }
 ]

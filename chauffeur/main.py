@@ -18524,14 +18524,13 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     _booking_view = {**sched, 'double_bookings': _booking_records}
 
     def _booking_state(ev, ev_id):
-        original_id = ev.get('original_event_id') or ev_id.removesuffix('_dropoff').removesuffix('_pickup')
         records = [r for r in _booking_records
-                   if any(o['event_id'] == original_id for o in r['options'])]
+                   if _double_booking.record_event_id(ev, r) is not None]
         # This is the member's passenger lens: somebody else declining a
         # shared event must not turn this member's ride into "Not going".
         not_going = [str(p_id)] if p_id and any(
             str(r['person_id']) == str(p_id) and r['state'] == 'settled'
-            and original_id in (r.get('not_going') or []) for r in records) else []
+            and _double_booking.record_event_id(ev, r) in (r.get('not_going') or []) for r in records) else []
         return {'not_going': not_going,
                 'gap_explained': _double_booking.explains_unassigned(ev_id, _booking_view),
                 'double_booked': any(str(r['person_id']) == str(p_id) and r['state'] == 'open' for r in records)}

@@ -155,7 +155,7 @@ function pwaGreetingCandidates(inputs, now) {
         const params = hasCard ? (suggestion.card.params || {}) : {id: suggestion.id};
         add(card, params, suggestion.line || '', {suggestion});
     };
-    const timed = rows.filter(r => !r.allDay && Number.isFinite(new Date(r.start).getTime())
+    const timed = rows.filter(r => !r.notGoing && !r.allDay && Number.isFinite(new Date(r.start).getTime())
         && Number.isFinite(new Date(r.end).getTime())
         && !['completed', 'done', 'past'].includes(r.state));
     const driveCard = r => r.eventId ? ['drive', {event_id: r.eventId,

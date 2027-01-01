@@ -12,6 +12,34 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MountTests(unittest.TestCase):
+    def test_declined_rows_excluded_from_day_heading(self):
+        source = function_body((ROOT/'static/pwa_myday.js').read_text(encoding='utf-8'), 'pwaBriefDaySection')
+        body = r"""
+const assert=require('assert');
+class Element {
+ constructor(tag){this.tag=tag;this.dataset={};this.children=[];this.classList={add(){},toggle(){},contains(){return false}};}
+ set innerHTML(html){this.children=[...html.matchAll(/<div data-kind="ride" data-start="([^"]+)" data-end="([^"]+)"( data-not-going="1")?>/g)].map(m=>{const e=new Element('div');e.dataset={kind:'ride',start:m[1],end:m[2],notGoing:m[3]?'1':'0'};return e;});}
+ append(...nodes){this.children.push(...nodes);}
+ querySelectorAll(selector){return this.children.flatMap(e=>[...(selector==='[data-kind]'&&e.dataset.kind?[e]:[]),...e.querySelectorAll(selector)]);}
+ querySelector(tag){return this.children.find(e=>e.tag===tag);}
+ replaceChildren(){this.children=[];}
+ insertAdjacentHTML(){}
+}
+global.document={createElement:tag=>new Element(tag)};
+const currentDates=[],selectedDriverId=null,mydayOffset=1,myRequests={},isKeepingUpAdult=()=>false;
+const todayStr=()=> 'today',renderStatusBanner=()=>'',renderRoutineSection=()=>'',renderDueSoonSection=()=>'';
+const formatTime=s=>String(new Date(s).getHours()).padStart(2,'0')+':'+String(new Date(s).getMinutes()).padStart(2,'0'),pwaToggleDay=()=>{};
+const myDayTimelineHtml=()=>'<div data-kind="ride" data-start="2027-01-02T08:00:00" data-end="2027-01-02T09:00:00" data-not-going="1">Declined</div><div data-kind="ride" data-start="2027-01-02T17:00:00" data-end="2027-01-02T18:00:00">Attending</div>';
+const pwaRowsFromDom=rail=>Array.from(rail.querySelectorAll('[data-kind]')).map(el=>({...el.dataset,notGoing:el.dataset.notGoing==='1'}));
+""" + source + r"""
+const section=pwaBriefDaySection({}, {}, {timed:[],rest:''}, '2027-01-02');
+assert(section.querySelector('h3').textContent.includes('1 thing'));
+assert(section.querySelector('h3').textContent.includes('17:00'));
+assert(!section.querySelector('h3').textContent.includes('08:00'));
+assert.equal(section.querySelectorAll('[data-kind]').length,2,'declined card stays visible');
+"""
+        subprocess.run(['node','-e',body],check=True)
+
     def test_projects_loading_clears_before_supplemental_reads(self):
         template = (ROOT / 'templates/components/projects_page.html').read_text(encoding='utf-8')
         load = template[template.index('        async load() {'):template.index('        rememberClosed()')]

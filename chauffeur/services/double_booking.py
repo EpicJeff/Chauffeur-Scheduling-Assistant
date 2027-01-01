@@ -253,10 +253,19 @@ def question_line(record):
     return line
 
 
+def record_event_id(event: dict, record: dict):
+    """Prefer this occurrence (or its split parent), per record."""
+    own = str(event.get('id', '')).removesuffix('_dropoff').removesuffix('_pickup')
+    ids = {o['event_id'] for o in record.get('options', [])}
+    if own in ids:
+        return own
+    original = event.get('original_event_id')
+    return original if original in ids else None
+
+
 def explains_unassigned(event_id: str, cache: dict) -> bool:
     events = {str(e['id']): e for e in cache.get('events', [])}
     ev = events.get(str(event_id))
-    original_id = (ev or {}).get('original_event_id') or str(event_id)
     if not ev:
         return False
     covered = set()
@@ -271,6 +280,7 @@ def explains_unassigned(event_id: str, cache: dict) -> bool:
     covered.update(parent for parent, ids in legs.items() if ids <= covered)
     explained = set()
     for r in cache.get('double_bookings', []):
+        original_id = record_event_id(ev, r)
         # Answers reach the cache before the replacement solve. Its old
         # unassigned list can still contain the occurrence just declined.
         if r['state'] == 'settled' and original_id in (r.get('not_going') or []):
