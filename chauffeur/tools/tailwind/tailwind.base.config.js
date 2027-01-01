@@ -22,6 +22,7 @@ module.exports = {
     // nobody finds until it is on the wall.
     content: [
         './templates/**/*.html',
+        './static/double_booking.js',
     ],
     theme: {
         extend: {

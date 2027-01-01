@@ -1,0 +1,1009 @@
+[
+  {
+    "name": "assumed drop",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "uncovered alternative",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {},
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "another rider",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p",
+            "q"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "two people",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p",
+            "q"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        },
+        {
+          "state": "open",
+          "person_id": "q",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "half covered split",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other_dropoff",
+          "original_event_id": "other",
+          "event_type": "dropoff"
+        },
+        {
+          "id": "other_pickup",
+          "original_event_id": "other",
+          "event_type": "pickup"
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other_dropoff": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "fully covered split",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        },
+        {
+          "id": "other_dropoff",
+          "original_event_id": "other",
+          "event_type": "dropoff"
+        },
+        {
+          "id": "other_pickup",
+          "original_event_id": "other",
+          "event_type": "pickup"
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other_dropoff": "d",
+        "other_pickup": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "settled declined before solve",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "title": "Gap",
+          "start": "2027-01-02T17:00:00",
+          "end": "2027-01-02T18:00:00",
+          "location": "Studio",
+          "description": null,
+          "visibility": null,
+          "calendar_ids": [
+            "1"
+          ],
+          "recurring_event_id": null,
+          "ics_feed_id": null,
+          "ignored": false,
+          "original_calendar_ids": [],
+          "source_event_ids": [
+            "cal::gap"
+          ],
+          "all_day": false,
+          "event_type": "standard",
+          "original_start": null,
+          "original_end": null,
+          "original_event_id": null,
+          "needs_triage": false,
+          "app_config": null,
+          "optional_decision": null,
+          "not_going": [],
+          "trip_id": null,
+          "poi_id": null,
+          "trip_suppressed": false,
+          "trip_attendees": [],
+          "arrive_by": null,
+          "depart_after": null,
+          "practice": null,
+          "project_id": null,
+          "step_id": null,
+          "canceled": false,
+          "cancel_reason": null,
+          "span_start": null,
+          "span_end": null,
+          "ride_groups": {},
+          "ride_group_mode": null
+        },
+        {
+          "id": "other",
+          "title": "Other",
+          "start": "2027-01-02T17:15:00",
+          "end": "2027-01-02T19:00:00",
+          "location": "Field",
+          "description": null,
+          "visibility": null,
+          "calendar_ids": [
+            "1"
+          ],
+          "recurring_event_id": null,
+          "ics_feed_id": null,
+          "ignored": false,
+          "original_calendar_ids": [],
+          "source_event_ids": [
+            "cal::other"
+          ],
+          "all_day": false,
+          "event_type": "standard",
+          "original_start": null,
+          "original_end": null,
+          "original_event_id": null,
+          "needs_triage": false,
+          "app_config": null,
+          "optional_decision": null,
+          "not_going": [],
+          "trip_id": null,
+          "poi_id": null,
+          "trip_suppressed": false,
+          "trip_attendees": [],
+          "arrive_by": null,
+          "depart_after": null,
+          "practice": null,
+          "project_id": null,
+          "step_id": null,
+          "canceled": false,
+          "cancel_reason": null,
+          "span_start": null,
+          "span_end": null,
+          "ride_groups": {},
+          "ride_group_mode": null
+        }
+      ],
+      "assignments": {
+        "other": "d"
+      },
+      "unassigned": [
+        "gap"
+      ],
+      "double_bookings": [
+        {
+          "key": "000302e0d9ec77abd424edd1",
+          "person_id": "1",
+          "person_name": "Sam",
+          "date": "2027-01-02",
+          "state": "settled",
+          "options": [
+            {
+              "event_id": "gap",
+              "title": "Gap",
+              "start": "2027-01-02T17:00:00",
+              "end": "2027-01-02T18:00:00",
+              "location": "Studio",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "title": "Other",
+              "start": "2027-01-02T17:15:00",
+              "end": "2027-01-02T19:00:00",
+              "location": "Field",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "picked": "other",
+          "not_going": [
+            "gap"
+          ],
+          "assumed": []
+        }
+      ],
+      "passengers": [
+        {
+          "id": "1",
+          "name": "Sam",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        },
+        {
+          "id": "2",
+          "name": "Kim",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        },
+        {
+          "id": "3",
+          "name": "Lee",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        }
+      ]
+    }
+  },
+  {
+    "name": "settled decline with another rider",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "title": "Gap",
+          "start": "2027-01-02T17:00:00",
+          "end": "2027-01-02T18:00:00",
+          "location": "Studio",
+          "description": null,
+          "visibility": null,
+          "calendar_ids": [
+            "1",
+            "2"
+          ],
+          "recurring_event_id": null,
+          "ics_feed_id": null,
+          "ignored": false,
+          "original_calendar_ids": [],
+          "source_event_ids": [
+            "cal::gap"
+          ],
+          "all_day": false,
+          "event_type": "standard",
+          "original_start": null,
+          "original_end": null,
+          "original_event_id": null,
+          "needs_triage": false,
+          "app_config": null,
+          "optional_decision": null,
+          "not_going": [],
+          "trip_id": null,
+          "poi_id": null,
+          "trip_suppressed": false,
+          "trip_attendees": [],
+          "arrive_by": null,
+          "depart_after": null,
+          "practice": null,
+          "project_id": null,
+          "step_id": null,
+          "canceled": false,
+          "cancel_reason": null,
+          "span_start": null,
+          "span_end": null,
+          "ride_groups": {},
+          "ride_group_mode": null
+        },
+        {
+          "id": "other",
+          "title": "Other",
+          "start": "2027-01-02T17:15:00",
+          "end": "2027-01-02T19:00:00",
+          "location": "Field",
+          "description": null,
+          "visibility": null,
+          "calendar_ids": [
+            "1"
+          ],
+          "recurring_event_id": null,
+          "ics_feed_id": null,
+          "ignored": false,
+          "original_calendar_ids": [],
+          "source_event_ids": [
+            "cal::other"
+          ],
+          "all_day": false,
+          "event_type": "standard",
+          "original_start": null,
+          "original_end": null,
+          "original_event_id": null,
+          "needs_triage": false,
+          "app_config": null,
+          "optional_decision": null,
+          "not_going": [],
+          "trip_id": null,
+          "poi_id": null,
+          "trip_suppressed": false,
+          "trip_attendees": [],
+          "arrive_by": null,
+          "depart_after": null,
+          "practice": null,
+          "project_id": null,
+          "step_id": null,
+          "canceled": false,
+          "cancel_reason": null,
+          "span_start": null,
+          "span_end": null,
+          "ride_groups": {},
+          "ride_group_mode": null
+        }
+      ],
+      "assignments": {
+        "other": "d"
+      },
+      "unassigned": [
+        "gap"
+      ],
+      "double_bookings": [
+        {
+          "key": "000302e0d9ec77abd424edd1",
+          "person_id": "1",
+          "person_name": "Sam",
+          "date": "2027-01-02",
+          "state": "settled",
+          "options": [
+            {
+              "event_id": "gap",
+              "title": "Gap",
+              "start": "2027-01-02T17:00:00",
+              "end": "2027-01-02T18:00:00",
+              "location": "Studio",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "title": "Other",
+              "start": "2027-01-02T17:15:00",
+              "end": "2027-01-02T19:00:00",
+              "location": "Field",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "picked": "other",
+          "not_going": [
+            "gap"
+          ],
+          "assumed": []
+        }
+      ],
+      "passengers": [
+        {
+          "id": "1",
+          "name": "Sam",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        },
+        {
+          "id": "2",
+          "name": "Kim",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        },
+        {
+          "id": "3",
+          "name": "Lee",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        }
+      ]
+    }
+  },
+  {
+    "name": "settled picked still needs driver",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap",
+          "title": "Gap",
+          "start": "2027-01-02T17:00:00",
+          "end": "2027-01-02T18:00:00",
+          "location": "Studio",
+          "description": null,
+          "visibility": null,
+          "calendar_ids": [
+            "1"
+          ],
+          "recurring_event_id": null,
+          "ics_feed_id": null,
+          "ignored": false,
+          "original_calendar_ids": [],
+          "source_event_ids": [
+            "cal::gap"
+          ],
+          "all_day": false,
+          "event_type": "standard",
+          "original_start": null,
+          "original_end": null,
+          "original_event_id": null,
+          "needs_triage": false,
+          "app_config": null,
+          "optional_decision": null,
+          "not_going": [],
+          "trip_id": null,
+          "poi_id": null,
+          "trip_suppressed": false,
+          "trip_attendees": [],
+          "arrive_by": null,
+          "depart_after": null,
+          "practice": null,
+          "project_id": null,
+          "step_id": null,
+          "canceled": false,
+          "cancel_reason": null,
+          "span_start": null,
+          "span_end": null,
+          "ride_groups": {},
+          "ride_group_mode": null
+        },
+        {
+          "id": "other",
+          "title": "Other",
+          "start": "2027-01-02T17:15:00",
+          "end": "2027-01-02T19:00:00",
+          "location": "Field",
+          "description": null,
+          "visibility": null,
+          "calendar_ids": [
+            "1"
+          ],
+          "recurring_event_id": null,
+          "ics_feed_id": null,
+          "ignored": false,
+          "original_calendar_ids": [],
+          "source_event_ids": [
+            "cal::other"
+          ],
+          "all_day": false,
+          "event_type": "standard",
+          "original_start": null,
+          "original_end": null,
+          "original_event_id": null,
+          "needs_triage": false,
+          "app_config": null,
+          "optional_decision": null,
+          "not_going": [],
+          "trip_id": null,
+          "poi_id": null,
+          "trip_suppressed": false,
+          "trip_attendees": [],
+          "arrive_by": null,
+          "depart_after": null,
+          "practice": null,
+          "project_id": null,
+          "step_id": null,
+          "canceled": false,
+          "cancel_reason": null,
+          "span_start": null,
+          "span_end": null,
+          "ride_groups": {},
+          "ride_group_mode": null
+        }
+      ],
+      "assignments": {
+        "other": "d"
+      },
+      "unassigned": [
+        "gap"
+      ],
+      "double_bookings": [
+        {
+          "key": "000302e0d9ec77abd424edd1",
+          "person_id": "1",
+          "person_name": "Sam",
+          "date": "2027-01-02",
+          "state": "settled",
+          "options": [
+            {
+              "event_id": "gap",
+              "title": "Gap",
+              "start": "2027-01-02T17:00:00",
+              "end": "2027-01-02T18:00:00",
+              "location": "Studio",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "title": "Other",
+              "start": "2027-01-02T17:15:00",
+              "end": "2027-01-02T19:00:00",
+              "location": "Field",
+              "conflicts_with": [
+                "gap"
+              ]
+            }
+          ],
+          "picked": "gap",
+          "not_going": [
+            "other"
+          ],
+          "assumed": []
+        }
+      ],
+      "passengers": [
+        {
+          "id": "1",
+          "name": "Sam",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        },
+        {
+          "id": "2",
+          "name": "Kim",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        },
+        {
+          "id": "3",
+          "name": "Lee",
+          "calendar_ids": [],
+          "hashtags": [],
+          "requires_attendance": false
+        }
+      ]
+    }
+  },
+  {
+    "name": "unsplit copy declined",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_0",
+          "calendar_ids": [
+            "p"
+          ],
+          "original_event_id": "gap"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "settled",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ],
+          "not_going": [
+            "gap_unrolled_0"
+          ],
+          "picked": "other"
+        }
+      ]
+    }
+  },
+  {
+    "name": "unsplit copy open",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_0",
+          "calendar_ids": [
+            "p"
+          ],
+          "original_event_id": "gap"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "open",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "other rider copy alarm",
+    "expected": false,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_1",
+          "calendar_ids": [
+            "different"
+          ],
+          "original_event_id": "gap"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "settled",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ],
+          "not_going": [
+            "gap_unrolled_0"
+          ],
+          "picked": "other"
+        }
+      ]
+    }
+  },
+  {
+    "name": "split copy declined",
+    "expected": true,
+    "data": {
+      "events": [
+        {
+          "id": "gap_unrolled_0_dropoff",
+          "calendar_ids": [
+            "p"
+          ],
+          "original_event_id": "gap_unrolled_0",
+          "event_type": "dropoff"
+        },
+        {
+          "id": "other",
+          "calendar_ids": [
+            "p"
+          ]
+        }
+      ],
+      "passengers": [],
+      "assignments": {
+        "other": "d"
+      },
+      "double_bookings": [
+        {
+          "state": "settled",
+          "person_id": "p",
+          "options": [
+            {
+              "event_id": "gap_unrolled_0",
+              "conflicts_with": [
+                "other"
+              ]
+            },
+            {
+              "event_id": "other",
+              "conflicts_with": [
+                "gap_unrolled_0"
+              ]
+            }
+          ],
+          "assumed": [
+            "gap_unrolled_0"
+          ],
+          "not_going": [
+            "gap_unrolled_0"
+          ],
+          "picked": "other"
+        }
+      ]
+    }
+  }
+]

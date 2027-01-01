@@ -24,6 +24,7 @@ module.exports = {
     // components and they must be scanned with THIS theme, not the other one.
     content: [
         './templates/**/*.html',
+        './static/double_booking.js',
         // The PWA's school view draws its markup from JS (K4d).
         './static/pwa_school.js',
         // Study also builds shared briefing and School rows in JS.

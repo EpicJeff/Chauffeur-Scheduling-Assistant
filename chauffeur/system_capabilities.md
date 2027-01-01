@@ -1,6 +1,18 @@
 # Chauffeur shipped capabilities
 
-**Living specification. Current through v2.499.1272 (2026-12-31).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+**Living specification. Current through v2.499.1273 (2027-01-01).** This is the canonical detailed record of shipped behavior and invariants. Product overview and document status live in [`../README.md`](../README.md) and [`../docs/README.md`](../docs/README.md).
+
+**v2.499.1273 (2027-01-01, Python and node tests; manager run in Chrome on demo data with the real routes and a stand-in for the solver; NOT device-verified): a double-booked person gets a question, not a "No driver" alert.**
+
+Design `docs/design/double-booked.md`, sections 1 to 3.
+
+- **The question.** When one person is on two timed events that overlap at different places, Chauffeur asks which one they are going to, with one button per event. Any overlap counts. All-day, ignored, cancelled, skipped and trip-covered events and ride groups do not. It shows in Needs You, in the event window on the phone, dashboard and calendar, and in the heads-up chat message. Until somebody answers, drivers are planned as before, and the question says what was assumed.
+- **The answer** (`services/double_booking.py`, `POST /api/double-bookings/{key}/choose` and `/undo`). The event not picked becomes "not going" for that person on that day only. Other riders still go and still get a driver. When nobody is left, the event needs no driver and stays on the calendar, faded and marked "Not going". Nothing is written to Google Calendar or to the event's settings, and answering asks nobody anything. That day is planned again; if a drive today or tomorrow changes hands, the usual "Schedule Updated" notice still goes out. Undo brings the question back, and an answer stops applying when the two events no longer overlap.
+- **Who can answer.** Parents and adults. Children see the question without buttons, and the server refuses them. The wall panel and kiosk show open questions under that day's drives, without buttons. Argyle answers and undoes it through the same function (`settle_double_booking`).
+- **No false alert.** An event left without a driver only because its rider is at another event that has one raises no driver alert, driver offer or negotiation; it says "Double-booked" instead, on My Day, Plan, the calendar and its agenda, the Family Day card, the dashboard and the wall. Coverage reports and deal searches follow the same rule. If somebody else still needs that ride, the alert stays.
+- **Limits.** Two overlapping events at the same place are not asked about and can still give a "No driver yet" alert.
+- **Demo:** opt-in shot `double-booked`, invented data.
+- **Tests:** `test_double_booking.py`, `test_double_booking_api.py`, `test_double_booking_js.py`, `test_double_booking_fix.py`, `test_double_booking_surfaces.py`.
 
 **v2.499.1272 (2026-12-31, node and Python tests; manager look in Chrome on demo data; NOT device-verified): a street house can be edited in the house editor.**
 

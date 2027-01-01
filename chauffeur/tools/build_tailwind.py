@@ -81,6 +81,7 @@ def content_hash():
     for f in ('input.css', 'tailwind.base.config.js', 'tailwind.app.config.js'):
         paths.append(os.path.join(CONF, f))
     # Scripts the app config scans for classes (its `content` list).
+    paths.append(os.path.join(STATIC, 'double_booking.js'))
     paths.append(os.path.join(STATIC, 'pwa_school.js'))
     paths.append(os.path.join(STATIC, 'pwa_study.js'))
     for path in sorted(paths, key=lambda p: os.path.relpath(p, ROOT).replace('\\', '/')):

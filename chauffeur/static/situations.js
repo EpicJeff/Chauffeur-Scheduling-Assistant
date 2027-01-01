@@ -9,7 +9,7 @@ window.Situations = (function () {
     'done': 'Done', 'skip': 'Skip', 'research': 'Look it up', 'draft': 'Draft', 'advance': 'Next step',
     'answer': 'Answer', 'close': 'Close', 'snooze': 'Not now', 'dismiss': 'Dismiss', 'own': 'I\'ll handle it',
     'unread': 'Argyle got it wrong', 'release': 'Share', 'submit': 'Book it', 'verify': 'Did it go through?',
-    'subject': 'About', 'approve_plan': 'Approve plan', 'run_stage': 'Do this'
+    'go_to': 'Going to', 'subject': 'About', 'approve_plan': 'Approve plan', 'run_stage': 'Do this'
   };
   const CHANNEL_LABELS = { chauffeur: 'Chauffeur', email: 'Email', text: 'Text', in_person: 'In person' };
 
@@ -190,7 +190,7 @@ window.Situations = (function () {
       const data = await post(ctx, `api/situations/${s.kind}/${s.id}/act`, { verb: option.verb, option_id: option.id, payload });
       if (data.message && option.verb !== 'own') alert_(data.message);
     } catch (e) { alert_(e.message); }
-    if (ctx.onChange) ctx.onChange();
+    if (ctx.onChange) ctx.onChange(option.verb);
   }
 
   function askFlowHtml(s, option) {

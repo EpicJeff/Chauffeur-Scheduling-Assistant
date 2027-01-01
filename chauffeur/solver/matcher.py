@@ -170,57 +170,51 @@ def riding_passengers(e, d_id, pids, drivers, driver_events, driver_passenger_ma
     return riding
 
 
+def double_booking_candidate(e):
+    return (getattr(e, 'event_type', '') != 'background_trip'
+            and not any(getattr(e, k, False) for k in
+                        ('needs_triage', 'all_day', 'trip_suppressed', 'ignored', 'canceled'))
+            and getattr(e, 'optional_decision', None) != 'skip'
+            and bool(getattr(e, 'calendar_ids', None))
+            and bool(str(getattr(e, 'location', '') or '').strip()))
+
+
+def solo_shared_drop(e1, e2, passengers):
+    """The one deterministic default: (person, shared event), or None."""
+    from services.ride_groups import same_group
+    if not all(double_booking_candidate(e) for e in (e1, e2)):
+        return None
+    if same_group(e1, e2) or not (e1.start < e2.end and e2.start < e1.end):
+        return None
+    if e1.location.strip().lower() == e2.location.strip().lower():
+        return None
+    p1, p2 = (get_event_passenger_ids(e, passengers) for e in (e1, e2))
+    shared = p1 & p2
+    if len(shared) != 1:
+        return None
+    if len(p1) == 1 and len(p2) > 1:
+        return next(iter(shared)), e2
+    if len(p2) == 1 and len(p1) > 1:
+        return next(iter(shared)), e1
+    return None
+
+
 def resolve_passenger_double_bookings(events, passengers):
-    """Auto-resolve a passenger double-booked between a SOLO event (they are
-    the only attendee) and a co-attended event: drop them from the co-attended
-    one so BOTH events can schedule. Without this, the overlapping-passenger
-    hard constraint (2b) makes the two events mutually exclusive as wholes,
-    and the shared kid's solo event knocks the sibling's event fully off the
-    schedule every week.
-
-    Deliberately conservative — mirrors exactly when constraint 2b would bite:
-    - both events timed (all-day presence is not physical occupation);
-    - true time overlap at two DIFFERENT known locations (no-location events
-      never reach the solver, so they never conflicted);
-    - the solo/multi split is the only case with a deterministic answer:
-      dropping the kid from the solo event leaves nobody to drive. Two
-      multi-passenger events stay a manual decision (the unassigned event's
-      diagnostics already offer 'prompt_drop_passenger').
-
-    Mutates each multi event's calendar_ids in place (the UI naturally shows
-    the kid absent from that instance) and returns {event_id: [passenger_ids
-    dropped]} for logging."""
+    """Keep the historical solo/shared default by removing the solo passenger
+    from the shared ride's calendar ids. This keeps the solve feasible while
+    the app asks which event they will attend; it is not an attendance answer.
+    Return the assumed drops without writing not_going.
+    """
     dropped = {}
-    candidates = [e for e in events
-                  if getattr(e, 'event_type', '') != 'background_trip'
-                  and not getattr(e, 'needs_triage', False)
-                  and not getattr(e, 'all_day', False)
-                  and not getattr(e, 'trip_suppressed', False)
-                  and not getattr(e, 'ignored', False)
-                  and getattr(e, 'calendar_ids', None)
-                  and getattr(e, 'location', None) and str(e.location).strip()]
-    candidates.sort(key=lambda e: e.start)
-    for i in range(len(candidates)):
-        for j in range(i + 1, len(candidates)):
-            e1, e2 = candidates[i], candidates[j]
-            if not (e1.start < e2.end and e2.start < e1.end):
+    candidates = sorted(filter(double_booking_candidate, events), key=lambda e: e.start)
+    for i, e1 in enumerate(candidates):
+        for e2 in candidates[i + 1:]:
+            drop = solo_shared_drop(e1, e2, passengers)
+            if not drop:
                 continue
-            if e1.location.strip().lower() == e2.location.strip().lower():
-                continue
-            pax1 = get_event_passenger_ids(e1, passengers)
-            pax2 = get_event_passenger_ids(e2, passengers)
-            shared = pax1 & pax2
-            if len(shared) != 1:
-                continue
-            pid = next(iter(shared))
-            if len(pax1) == 1 and len(pax2) > 1:
-                solo, multi = e1, e2
-            elif len(pax2) == 1 and len(pax1) > 1:
-                solo, multi = e2, e1
-            else:
-                continue
-            owner = next((p for p in passengers if p.id == pid), None)
-            owned = {str(pid)} | {c for c in (owner.calendar_ids if owner else [])}
+            pid, multi = drop
+            owner = next((p for p in passengers if str(p.id) == str(pid)), None)
+            owned = {str(pid)} | {str(c) for c in (owner.calendar_ids if owner else [])}
             kept = [c for c in multi.calendar_ids if str(c) not in owned]
             if kept:
                 multi.calendar_ids = kept

@@ -18,6 +18,8 @@ Rules of calm (design principles — argue before violating):
   forward past its date.
 """
 from services import access
+from services import double_booking
+
 import datetime
 
 from services import storage
@@ -552,7 +554,9 @@ def send_coverage_reports(now: datetime.datetime = None, lookahead_days: int = 4
                                 if m.get('driver_id') == d_id), None)
                 who = (drv or {}).get('name')
             lines.append(f"• {stamp} — {ev.get('title') or 'Event'} — "
-                         + (who if who else "⚠️ needs a driver"))
+                         + (who if who else 'Not going' if ev.get('optional_decision') == 'skip' and ev.get('not_going')
+                             else 'Double-booked' if double_booking.explains_unassigned(ev_id, sched)
+                             else "⚠️ needs a driver"))
 
         when = _when_phrase(span_start, now)
         if span_end != span_start:

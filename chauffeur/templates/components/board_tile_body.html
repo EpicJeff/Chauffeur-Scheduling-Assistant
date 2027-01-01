@@ -804,7 +804,7 @@
                         <div class="space-y-1.5">
                             <template x-for="(e, i) in t.data.rows" :key="i">
                                 <div class="flex items-baseline gap-2 min-w-0"
-                                    :class="e.past ? 'opacity-45' : ''">
+                                    :class="e.past || e.not_going ? 'opacity-45' : ''">
                                     <span class="text-sm panel-dim shrink-0 w-10 truncate"
                                         x-text="e.day"></span>
                                     <span class="text-sm tabular-nums panel-dim shrink-0"
@@ -813,6 +813,8 @@
                                         :style="'background:' + (e.color || '#64748b')"></span>
                                     <span class="text-base panel-text truncate flex-1"
                                         x-text="e.title"></span>
+                                    <span x-show="e.not_going" class="text-xs font-bold shrink-0 text-gray-400">Not going</span>
+                                    <span x-show="e.double_booked && !e.not_going && !e.needs_driver" class="text-xs font-bold shrink-0 text-amber-400">Double-booked</span>
                                     <span x-show="e.needs_driver"
                                         class="text-xs font-bold shrink-0 text-red-400">needs a driver</span>
                                 </div>

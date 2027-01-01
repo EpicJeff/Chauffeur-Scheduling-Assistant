@@ -34,6 +34,8 @@ Findings are `findings.Finding` tuples now, not bare `(key, line)` pairs — the
 extra fields carry severity, subject and the proposed action. Indexing still
 works, so the collectors read the same as they always did.
 """
+from services import double_booking
+
 import datetime
 from contextvars import ContextVar
 from contextlib import ExitStack
@@ -111,6 +113,27 @@ def _negotiate_seed(event_id: str, date_str: str):
         print(f"[watchers] negotiation failed for {event_id}: {e}")
 
 
+def _double_booked_findings(now):
+    from services import double_booking
+    cache = access.cached_schedule() or {}
+    out = []
+    for r in cache.get('double_bookings', []):
+        if r['state'] != 'open':
+            continue
+        start = min(datetime.datetime.fromisoformat(o['start']).replace(tzinfo=None) for o in r['options'])
+        if not now <= start <= now + datetime.timedelta(days=WATCH_WINDOW_DAYS):
+            continue
+        line = double_booking.question_line(r)
+        out.append(Finding(key='double_booked:' + r['key'], line=line,
+                           kind='double_booked', severity='decide',
+                           subject_type='double_booking', subject_id=r['key'],
+                           due_at=start.timestamp(),
+                           fp=repr((r['key'], [(o['start'], o['end']) for o in r['options']])),
+                           action={'action_type': 'choose_double_booking', 'label': line,
+                                   'payload': {'key': r['key']}}))
+    return out
+
+
 def _unassigned_findings(now: datetime.datetime):
     """Events in the next WATCH_WINDOW_DAYS the solver left unassigned.
 
@@ -140,6 +163,9 @@ def _unassigned_findings(now: datetime.datetime):
     for ev_id in cache.get('unassigned', []) or []:
         ev = events.get(str(ev_id))
         if not ev or ev.get('trip_suppressed') or ev.get('ignored') or ev.get('event_type') == 'errand':
+            continue
+        from services.double_booking import explains_unassigned
+        if explains_unassigned(str(ev_id), cache):
             continue
         if str(ev_id) in covered:
             continue
@@ -404,7 +430,7 @@ def _occasion_findings(now: datetime.datetime):
 # Every kind this sweep looks for. Reconciliation is scoped to it: a record of
 # a kind that was not scanned must never be auto-closed by a sweep that did not
 # ask the question (services/findings.py).
-SCANNED_KINDS = ('unassigned', 'optional_skip', 'proposal', 'chore_verify',
+SCANNED_KINDS = ('double_booked', 'unassigned', 'optional_skip', 'proposal', 'chore_verify',
                  'redemption', 'errand_pastdue', 'supply_deadline',
                  'occasion_gap', 'household_task', 'stage', 'care_gap',
                  'commitment', 'chore_unclaimed', 'thread_stall',
@@ -654,6 +680,7 @@ def collect_findings(now: datetime.datetime = None):
     now_ts = now.timestamp()
     findings = []
     findings += _unassigned_findings(now)
+    findings += _double_booked_findings(now)
     findings += _stale_proposal_findings(now_ts)
     chore, unclaimed = _chore_findings(now_ts)
     findings += chore
@@ -734,7 +761,8 @@ def _commitment_findings(now: datetime.datetime):
                         subject_type='commitment', subject_id=f"{pc['id']}:{ev_id}",
                         due_at=start.timestamp()))
                 elif pc.get('needs_coverage') and str(ev_id) in unassigned \
-                        and str(ev_id) not in covered_out:
+                        and str(ev_id) not in covered_out \
+                        and not double_booking.explains_unassigned(str(ev_id), cache):
                     out.append(Finding(
                         key=f"pc_cover:{pc['id']}:{ev_id}",
                         line=(f"🛡️ {member.get('name')}'s {pc.get('title')} is "

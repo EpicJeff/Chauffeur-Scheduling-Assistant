@@ -414,6 +414,8 @@ RULES = [
     (ANY, '/api/events/*', SIGNED_IN, 'calendar.events'),
     # The cancellation record: what was called off, when, why — the
     # reschedule memory. Calendar-shaped, so it wears the calendar facet.
+    ('POST', '/api/double-bookings/{key}/choose', SIGNED_IN, 'calendar.events'),
+    ('POST', '/api/double-bookings/{key}/undo', SIGNED_IN, 'calendar.events'),
     (ANY, '/api/cancellations', SIGNED_IN, 'calendar.events'),
     # Learned errand preferences: what the household's steers taught the
     # pass. A parent's list, like the errand rules beside it.

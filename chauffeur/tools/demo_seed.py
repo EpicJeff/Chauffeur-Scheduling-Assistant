@@ -10,6 +10,28 @@ from zoneinfo import ZoneInfo
 from tools.demo_isolation import DEMO_TIMEZONE, fresh_data_folder
 
 NAMES = ('Avery', 'Jordan', 'Pip', 'Milo')
+
+
+def double_booked_schedule(schedule):
+    """Opt-in question fixture; the existing demo schedule stays unchanged."""
+    result = copy.deepcopy(schedule)
+    first = result['events'][0]
+    second = dict(first, id='demo-double-booked', source_event_ids=['demo::demo-double-booked'],
+                  title='Cloud orchestra',
+                  location='Imaginary music loft')
+    result['events'].append(second)
+    options = [dict(event_id=e['id'], title=e['title'], start=e['start'],
+                    end=e['end'], location=e['location'],
+                    conflicts_with=[other['id']])
+               for e, other in ((first, second), (second, first))]
+    result['double_bookings'] = [dict(key='demo-double-booked', person_id='p2',
+        person_name='Pip', date=first['start'][:10], state='open', options=options,
+        picked=None, not_going=[], assumed=[second['id']])]
+    result['true_unassigned'] = [*result.get('true_unassigned', []), second['id']]
+    result['unassigned'] = [*result.get('unassigned', []), second['id']]
+    return result
+
+
 PANEL_NAME = 'Moonkite demo panel'
 DEMO_LAMP_ENTITY = 'light.demo_floor_lamp'
 DEMO_MOWER_ENTITY = 'lawn_mower.demo_clover'

@@ -9,6 +9,11 @@ CLASSES = ('4.1-signed-in', '4.2-conversation', '4.3-channel', '4.4-engine', '4.
 R, P, T, F = 'route', 'route-prefix', 'tool', 'reader'
 
 READERS = [
+    *[((F, name), 'INTERNAL', (), 'parent/adult double-booking choice; event visibility at consumption') for name in [
+        'services.double_booking._answer', 'services.double_booking.resolve_finding',
+        'services.agent_tools_v2.settle_double_booking', 'services.chat_actions.build_card',
+        'services.chat_actions.act_on_proposal',
+    ]],
     ((R, 'POST', '/api/me/argyle_home/open'), '4.1-signed-in', ('project', 'program'),
      'grown-ups; channel read and message visibility; household projects and shared-screen milestones'),
     ((R, 'POST', '/api/fun/{idea_id}/after'), '4.1-signed-in', (), 'grown-up author or participant'),
@@ -480,6 +485,8 @@ READERS = [
     ((R, 'POST', '/api/overrides/check'), '4.7-calendar', ('program',), 'schedule_view'),
     ((R, 'GET', '/api/ha_sensors'), '4.7-calendar', ('program',), 'schedule_view(HOUSE): HA dashboards are household screens'),
     ((R, 'POST', '/api/events/{event_id}/attendance'), 'INTERNAL', (), 'an action on a calendar event'),
+    ((R, 'POST', '/api/double-bookings/{key}/choose'), 'INTERNAL', (), 'parent/adult occurrence choice'),
+    ((R, 'POST', '/api/double-bookings/{key}/undo'), 'INTERNAL', (), 'parent/adult occurrence choice'),
     ((R, 'POST', '/api/events/{event_id}/optional_decision'), 'INTERNAL', (), 'an action on a calendar event'),
     ((R, 'GET', '/api/debug/travel'), 'INTERNAL', (), 'parents debug'),
     *[((F, name), '4.7-calendar', ('program',), 'cached_schedule(HOUSE) at consumption') for name in [

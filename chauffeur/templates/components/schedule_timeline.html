@@ -941,6 +941,9 @@
                             // the point (never silently vanished).
                             borderClass = 'border-gray-600 hover:border-gray-500 opacity-60';
                             badgeHtml = `<div class="absolute -top-2 -right-2 bg-gray-700 text-gray-200 text-[9px] font-bold px-1.5 py-0.5 rounded shadow-lg uppercase tracking-wider z-10" title="${(ev.cancel_reason || '').replace(/"/g, '&quot;')}">Canceled</div>`;
+                        } else if (evDecision === 'skip' && (ev.not_going || []).length) {
+                            borderClass = 'border-gray-600 opacity-60';
+                            badgeHtml = '<div class="absolute -top-2 -right-2 bg-gray-700 text-gray-200 text-[9px] font-bold px-1.5 py-0.5 rounded z-10">Not going</div>';
                         } else if (evOptional && evDecision === 'skip') {
                             // Decided 'skip': excluded from the solve entirely
                             // (never in `unassigned`) — worn calmly as skipped.
@@ -954,6 +957,10 @@
                                 // badge: somebody promised a kid.
                                 borderClass = 'border-purple-500/60 hover:border-purple-400';
                                 badgeHtml = '<div class="absolute -top-2 -right-2 bg-purple-700 text-purple-100 text-[9px] font-bold px-1.5 py-0.5 rounded shadow-lg uppercase tracking-wider z-10">Skipped · optional</div>';
+                            } else if (window.DoubleBooking && DoubleBooking.explainsUnassigned(ev, data)) {
+                                // Not a missing driver: a question to answer.
+                                borderClass = 'border-amber-500 hover:border-amber-400';
+                                badgeHtml = '<div class="absolute -top-2 -right-2 bg-amber-600 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow-lg uppercase tracking-wider z-10">Double-booked</div>';
                             } else {
                                 borderClass = 'border-red-500 hover:border-red-400';
                                 badgeHtml = '<div class="absolute -top-2 -right-2 bg-red-600 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shadow-lg uppercase tracking-wider z-10">No Driver</div>';
@@ -1112,6 +1119,8 @@
                                      style="top: ${startY}px; height: ${height}px; left: ${leftStyle}; width: ${widthStyle}; border-left-color: ${evColor} !important; min-height: 24px;">
                                     ${badgeHtml}
                                     <div class="px-1.5 py-1 w-full overflow-hidden pointer-events-none ${isShort ? 'flex flex-row items-center gap-1.5' : 'flex flex-col'}">
+                                    ${window.DoubleBooking && (ev.not_going || []).length && evDecision !== 'skip'
+                                        ? `<span class="text-xs text-gray-400">${DoubleBooking.notGoing(ev, data).map(DoubleBooking.escape).join(', ')} not going</span>` : ''}
                                         <div class="flex items-center pointer-events-none shrink-0">
                                             ${colorDots}
                                             <div class="text-[9px] uppercase tracking-wider font-bold opacity-70 ml-0.5 truncate ${isShort ? 'hidden' : ''}" style="color: ${evColor}">${summaries}</div>
@@ -1492,6 +1501,8 @@
                                         <div class="font-bold text-[11px] text-white leading-tight group-hover:text-blue-300 transition-colors truncate flex items-center gap-1">
                                           ${c_id === 'unassigned' ? '<svg class="w-3.5 h-3.5 text-yellow-500 animate-pulse flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path></svg>' : ''}
                                           <span class="truncate">${ev.title}</span>
+                                          ${c_id === 'unassigned' && window.DoubleBooking && DoubleBooking.explainsUnassigned(ev, data)
+                                              ? '<span class="bg-amber-700 text-white text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0">Double-booked</span>' : ''}
                                       </div>
                                     </div>
                                     <div class="text-gray-400 text-[10px] font-medium whitespace-nowrap ml-2">${formatTime(ev.start)} - ${formatTime(ev.end)}</div>
@@ -1517,6 +1528,18 @@
                     mainWrapper.appendChild(sidebar);
                 } else {
                     mainWrapper.appendChild(wrapper);
+                }
+
+                // A wall has no Unassigned tray, so the day's open questions
+                // stand there instead. Under the drives, not above them: a
+                // board scrolls to now and would hide anything at the top.
+                if ((readOnly || kiosk) && window.DoubleBooking) {
+                    const questions = document.createElement('div');
+                    questions.className = 'mt-2';
+                    questions.innerHTML = (data.double_bookings || [])
+                        .filter(r => r.state === 'open' && r.date === date)
+                        .map(r => DoubleBooking.panelHtml(r, {canAnswer: false})).join('');
+                    if (questions.innerHTML) mainWrapper.appendChild(questions);
                 }
 
                 dayContainer.appendChild(mainWrapper);

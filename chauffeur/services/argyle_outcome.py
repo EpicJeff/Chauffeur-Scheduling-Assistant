@@ -22,7 +22,7 @@ edit_trip_accommodation edit_trip_poi generate_trip_flights add_trip_flight edit
 delete_trip_flight award_pet_xp adjust_points contribute_to_family_goal reopen_chore
 send_family_message send_direct_message announce_to_room dismiss_insight board_keep board_buy board_combine
 add_project_step add_to_project set_project_state set_step_state start_mission_for start_project
-claim_chore post_weekly_digest decide_optional_event set_event_optional cancel_event restore_event
+claim_chore post_weekly_digest settle_double_booking decide_optional_event set_event_optional cancel_event restore_event
 group_events_ride_together ungroup_event add_kid_task complete_kid_task set_household_status
 add_shopping_items check_off_shopping_item remove_shopping_item_by_name add_meal_to_repertoire
 add_meal_ingredients_to_list mark_meal_served mark_leftovers clear_leftovers refine_meal_dish
@@ -49,7 +49,7 @@ ACTION_ARGS = {
     'house_design': ('action', ('edit', 'accept', 'reread', 'add_building', 'set_building',
                                 'remove_building', 'set_model_low')),
     'answer_ask': ('answer', ('yes',)),
-    'act_on_situation': ('verb', ('assign', 'do', 'done', 'skip', 'advance', 'answer',
+    'act_on_situation': ('verb', ('go_to', 'assign', 'do', 'done', 'skip', 'advance', 'answer',
                                    'close', 'snooze', 'dismiss', 'own', 'subject')),
 }
 

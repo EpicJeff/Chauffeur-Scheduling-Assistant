@@ -5930,7 +5930,10 @@ def act_on_action_proposal(proposal_id: str, req: ActionProposalAct, background_
         from services import situations
         if not situations.can_see('mission', storage.get_mission(prop.get('origin_id')) or {}, approver):
             raise HTTPException(status_code=403, detail="That mission is not visible to you")
-    res = chat_actions.act_on_proposal(proposal_id, (req.act or '').strip().lower(), approver)
+    action = (req.act or '').strip()
+    if (prop or {}).get('action_type') != 'choose_double_booking':
+        action = action.lower()
+    res = chat_actions.act_on_proposal(proposal_id, action, approver)
 
     prop = storage.get_action_proposal(proposal_id)
     channel = storage.get_channel(prop.get('channel_id')) if prop and prop.get('channel_id') else None
@@ -18515,6 +18518,34 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
                 sched = past
         except Exception as e:
             logger.error(f"member_day past schedule {date_str} failed: {e}")
+    from services import double_booking as _double_booking
+    _booking_records = _double_booking.visible_records(
+        sched.get('double_bookings', []), sched.get('events', []))
+    _booking_view = {**sched, 'double_bookings': _booking_records}
+
+    # An event with per-person times stays in the payload beside its copies.
+    # The member's own copy is the one a question is about, so the unsplit
+    # original repeats that copy's answer instead of reading as attended.
+    _own_copy = {}
+    for _e in sched.get('events', []):
+        _eid = str(_e.get('id', ''))
+        if '_unrolled_' in _eid and p_id and str(p_id) in {
+                *map(str, _e.get('calendar_ids') or []), *map(str, _e.get('not_going') or [])}:
+            _own_copy.setdefault((_eid.split('_unrolled_')[0], str(_e.get('start', ''))[:10]), _e)
+
+    def _booking_state(ev, ev_id):
+        ev = _own_copy.get((str(ev_id), str(ev.get('start', ''))[:10]), ev)
+        records = [r for r in _booking_records
+                   if _double_booking.record_event_id(ev, r) is not None]
+        # This is the member's passenger lens: somebody else declining a
+        # shared event must not turn this member's ride into "Not going".
+        not_going = [str(p_id)] if p_id and any(
+            str(r['person_id']) == str(p_id) and r['state'] == 'settled'
+            and _double_booking.record_event_id(ev, r) in (r.get('not_going') or []) for r in records) else []
+        return {'not_going': not_going,
+                'gap_explained': _double_booking.explains_unassigned(ev_id, _booking_view),
+                'double_booked': any(str(r['person_id']) == str(p_id) and r['state'] == 'open' for r in records)}
+
     assignments = dict(sched.get('assignments', {}))
     assignments.update(sched.get('ghost_assignments', {}))
     matched_rules = sched.get('matched_rules', {}) or {}
@@ -18582,6 +18613,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         # cover events the solver didn't rewrite.
         bound = bool(cals & p_cals) \
             or (p_id and str(p_id) in cals) \
+            or bool(_booking_state(ev, ev_id)['not_going']) \
             or any(t in title_l for t in p_tags) \
             or _rule_bound({ev_id, parent_id, rule_base})
         if not bound:
@@ -18611,7 +18643,9 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
                 'phone': c.get('phone') or ''}
 
     def _ride(ev, ev_id, legs=None):
+        booking = _booking_state(ev, ev_id)
         return {
+            **booking,
             'assist': _assist_for(ev_id),
             'id': ev.get('id'),
             'title': ev.get('title'),
@@ -18644,7 +18678,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
             # re-solve runs in the background, and the card must show the
             # choice the moment it was made, not a solve later.
             'optional': bool((ev.get('app_config') or {}).get('is_optional')),
-            'optional_decision': (_opt_decision(ev)
+            'optional_decision': ('skip' if booking['not_going'] else _opt_decision(ev)
                                   if (ev.get('app_config') or {}).get('is_optional')
                                   else None),
         }
@@ -18663,6 +18697,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
         legs = []
         for ev, ev_id, _p in sorted(variants, key=lambda it: it[0].get('start') or ''):
             legs.append({
+                **_booking_state(ev, ev_id),
                 'type': 'dropoff' if ev_id.endswith('_dropoff') else 'pickup',
                 'start': ev.get('start'),
                 'driver': _driver_member(assignments.get(ev_id)),
@@ -18682,9 +18717,10 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     # honest leave-by time: start − travel − driver buffer. No edge (driver
     # mid-chain, ghost suggestion, unknown route) -> no line; the ride card
     # already shows its start time.
+    attended_rides = [r for r in rides if not r.get('not_going')]
     launch = None
-    if rides:
-        first = rides[0]
+    if attended_rides:
+        first = attended_rides[0]
         candidates = [str(first.get('id'))]
         if first.get('legs'):
             candidates.append(f"{first.get('id')}_dropoff")
@@ -18710,7 +18746,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
                                          from_home_only=True, live=True)
             if not found:
                 continue
-            launch = {**found, 'title': first.get('title'),
+            launch = {**found, 'title': first.get('title'), 'event_id': first['id'],
                       'driver': _driver_member(d_id)}
             break
 
@@ -18720,7 +18756,7 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     # Skipped whenever a morning car ride covers the school run.
     if launch is None and member.get('role') == 'child':
         from services import bus
-        launch = bus.morning_launch(member, date_str, rides)
+        launch = bus.morning_launch(member, date_str, attended_rides)
 
     # K4a: the kid's school/deadline list — open tasks due within 7 days of
     # the viewed date. Empty for members with no tasks (adults).
@@ -18790,8 +18826,8 @@ def member_day(member_id: str, date: Optional[str] = None, request: Request = No
     if viewer:
         if _scope.reach(viewer, 'schedule.assignment') == _scope.NONE:
             payload['rides'] = [
-                {**r, 'driver': None, 'car': None,
-                 'legs': [{**l, 'driver': None, 'car': None}
+                {**r, 'driver': None, 'car': None, 'gap_explained': False,
+                 'legs': [{**l, 'driver': None, 'car': None, 'gap_explained': False}
                           for l in (r.get('legs') or [])]}
                 for r in payload['rides']]
         if _scope.reach(viewer, 'schedule.logistics') == _scope.NONE:
@@ -21520,6 +21556,8 @@ def _send_school_end_push(member, now=None):
         # Name the pickup driver when a ride sits near the aftercare end.
         who = None
         for r in day.get('rides', []):
+            if r.get('not_going'):
+                continue
             try:
                 start = _dt.datetime.fromisoformat(r['start']).replace(tzinfo=None)
             except (ValueError, TypeError, KeyError):
@@ -21533,6 +21571,8 @@ def _send_school_end_push(member, now=None):
         return True
     horizon = end_dt + _dt.timedelta(hours=3)
     for r in day.get('rides', []):
+        if r.get('not_going'):
+            continue
         try:
             start = _dt.datetime.fromisoformat(r['start']).replace(tzinfo=None)
         except (ValueError, TypeError):
@@ -21634,7 +21674,7 @@ def _build_kid_digests(target_date=None, routine_bus=True, include_study=False):
         # says "5:00 PM – Academy".
         away = []
         for r in rides:
-            if r.get('event_type') != 'background_trip':
+            if r.get('event_type') != 'background_trip' or r.get('not_going'):
                 continue
             lines.append(_kid_trip_line(r, target))
             # Suppression takes the span exact or not: a clipped one covers
@@ -24351,7 +24391,7 @@ def _resolve_cached_event(event_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Event not found in the current schedule.")
     return ev
 
-def _cancel_actor_refused(request, claimed: Optional[str]) -> Optional[dict]:
+def _cancel_actor_refused(request, claimed: Optional[str], refusal="Only a parent or adult can cancel an event") -> Optional[dict]:
     """Calling an event off (or back on) is a parent/adult act. A resolved
     child/helper/guest is refused; tokenless surfaces (admin dashboard)
     pass — the route guard owns anonymity, same discipline as everywhere."""
@@ -24359,8 +24399,30 @@ def _cancel_actor_refused(request, claimed: Optional[str]) -> Optional[dict]:
     actor = storage.get_member(actor_id) if actor_id else None
     if actor and actor.get('role') in ('child', 'helper', 'guest'):
         raise HTTPException(status_code=403,
-                            detail="Only a parent or adult can cancel an event")
+                            detail=refusal)
     return actor
+
+@app.post('/api/double-bookings/{key}/choose')
+def choose_double_booking_api(key: str, body: dict = Body(default={}), request: Request = None):
+    from services import double_booking
+    actor = _cancel_actor_refused(request, body.get('member_id'), 'Only a parent or adult can answer this.')
+    result = double_booking.choose(key, body.get('event_id') or '', (actor or {}).get('id'))
+    if result['status'] != 'success':
+        raise HTTPException(status_code=result.get('code', 400), detail=result['message'])
+    trigger_background_refresh()
+    return result
+
+
+@app.post('/api/double-bookings/{key}/undo')
+def undo_double_booking_api(key: str, body: dict = Body(default={}), request: Request = None):
+    from services import double_booking
+    _cancel_actor_refused(request, body.get('member_id'), 'Only a parent or adult can answer this.')
+    result = double_booking.undo(key)
+    if result['status'] != 'success':
+        raise HTTPException(status_code=result.get('code', 400), detail=result['message'])
+    trigger_background_refresh()
+    return result
+
 
 @app.post("/api/events/{event_id}/cancel")
 def cancel_event_api(event_id: str, body: dict = Body(default={}),
@@ -25656,6 +25718,8 @@ def hash_events(events_list, assist_map=None):
             _cov = _assist_svc.coverage_for(assist_map, e)
             if _cov:
                 parts.append(f"assist:{eid}:{_cov}")
+        if getattr(e, 'not_going', None):
+            parts.append(f"not_going:{eid}:{sorted(getattr(e, 'not_going', []) or [])}")
         # Optionality and its per-occurrence decision ride the hash for the
         # same reason: ticking Optional or answering attend/skip changes
         # nothing about the EVENT, only about how it should be solved.
@@ -26722,7 +26786,27 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
     # knocks the co-attended event fully off the schedule (constraint 2b makes
     # the pair mutually exclusive). Drop the kid from the co-attended event so
     # it can still schedule for the remaining kids.
-    conflict_drops = matcher.resolve_passenger_double_bookings(events, passengers)
+    from services import double_booking as _double_booking
+    import datetime as _db_datetime
+    storage.prune_double_booking_choices(_db_datetime.date.today().isoformat())
+    double_bookings = _double_booking.settle(
+        events, passengers, storage.get_double_booking_choices())
+    conflict_drops = {}
+    for record in double_bookings:
+        for eid in record['assumed']:
+            conflict_drops.setdefault(eid, []).append(record['person_id'])
+    # Driver calendars were built before passenger decisions. The parent who
+    # chose another event must no longer be treated as attending this one.
+    dropped_occurrences = {}
+    for event in events:
+        for gid in _double_booking.own_ids(event):
+            dropped_occurrences.setdefault((gid, _double_booking.local_day(event.start)), set()).update(event.not_going or [])
+    for did, personal in driver_events_map.items():
+        pid = driver_passenger_map.get(str(did))
+        personal[:] = [e for e in personal if not (
+            pid and any(pid in dropped_occurrences.get((gid, _double_booking.local_day(e.start)), set())
+                        for gid in _double_booking.own_ids(e)))]
+        driver_events_ids[did] = [e.id for e in personal]
     for _ev_id, _pids in conflict_drops.items():
         logger.info(f"Double-booking resolved: dropped passenger(s) {_pids} from {_ev_id}")
 
@@ -27139,6 +27223,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "final_edges": combined_final_edges,
             "conflicts": combined_conflicts,
             "scheduled_errands": combined_scheduled_errands,
+            "double_bookings": double_bookings,
             "unassigned": combined_true_unassigned,
             # Under BOTH names. The calendar (and its agenda) reads
             # `true_unassigned` for the Needs-driver/Conflict flags; this
@@ -27170,14 +27255,20 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
 
         if not start_date_str and not end_date_str:
             old_cache = storage.get_cached_schedule() or {}
-            storage.set_cached_schedule(data_payload)
+            with storage.db_lock:
+                _double_booking.reconcile_choices(data_payload)
+                double_bookings[:] = data_payload["double_bookings"]
+                storage.set_cached_schedule(data_payload)
             if not draft:
                 try:
                     _collect_assignment_changes(old_cache, data_payload, overrides)
                 except Exception as notify_err:
                     logger.error(f"Assignment-change collection failed: {notify_err}", exc_info=True)
         else:
-            storage.save_custom_schedule(start_date_str, end_date_str, data_payload, "")
+            with storage.db_lock:
+                _double_booking.reconcile_choices(data_payload)
+                double_bookings[:] = data_payload["double_bookings"]
+                storage.save_custom_schedule(start_date_str, end_date_str, data_payload, "")
 
         global LAST_UPDATE_TIME
         LAST_UPDATE_TIME = time.time()
@@ -27238,6 +27329,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
                 # next routine refresh (how car_assignments kept vanishing).
                 "car_assignments": sched.get("car_assignments", {}),
                 "assist_assignments": sched.get("assist_assignments", {}),
+                "double_bookings": [r for r in double_bookings if any(_double_booking.local_day(o['start']) <= date_str <= _double_booking.local_day(o['end']) for o in r['options'])],
                 "unassigned": sched.get("unassigned", []),
                 "lateness_warnings": sched.get("lateness_warnings", []),
                 "ghost_assignments": sched.get("ghost_assignments", {}),
@@ -27372,6 +27464,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "assignments": assignments,
             "car_assignments": car_assignments,
             "assist_assignments": daily_assist,
+            "double_bookings": [r for r in double_bookings if any(_double_booking.local_day(o['start']) <= date_str <= _double_booking.local_day(o['end']) for o in r['options'])],
             "unassigned": unassigned,
             "lateness_warnings": lateness_warnings,
             "ghost_assignments": ghost_assignments,
@@ -27475,6 +27568,7 @@ def _refresh_schedule_logic_impl(start_date_str=None, end_date_str=None, force_r
             "assignments": base['assignments'],
             "car_assignments": base.get('car_assignments', {}),
             "assist_assignments": base.get('assist_assignments', {}),
+            "double_bookings": [r for r in double_bookings if any(_double_booking.local_day(o['start']) <= date_str <= _double_booking.local_day(o['end']) for o in r['options'])],
             "unassigned": base['unassigned'],
             "lateness_warnings": base['lateness_warnings'],
             "ghost_assignments": base['ghost_assignments'],
@@ -27955,6 +28049,7 @@ def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, r
                         combined_assignments = {}
                         combined_car_assignments = {}
                         combined_assist_assignments = {}
+                        combined_double_bookings = {}
                         combined_unassigned = []
                         combined_lateness_warnings = []
                         combined_ghost_assignments = {}
@@ -27996,6 +28091,8 @@ def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, r
                                 combined_car_assignments[e_id] = c_id
 
 
+                            for record in sched.get('double_bookings', []):
+                                combined_double_bookings[record['key']] = record
                             for e_id in sched.get('unassigned', []):
                                 if e_id not in combined_unassigned:
                                     combined_unassigned.append(e_id)
@@ -28062,6 +28159,7 @@ def _get_schedule(background_tasks, start_date, end_date, force_refresh=False, r
                                 "initial_edges": combined_initial_edges,
                                 "final_edges": combined_final_edges,
                                 "events": combined_events_to_solve,
+                                "double_bookings": list(combined_double_bookings.values()),
                                 "true_unassigned": combined_true_unassigned,
                                 "conflicts": combined_conflicts,
                                 "scheduled_errands": combined_scheduled_errands,

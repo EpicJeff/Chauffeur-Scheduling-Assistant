@@ -13,7 +13,7 @@ safe on every poll. The solver sees nothing new through this module.
 import datetime
 from typing import List, Optional
 
-from services import outings, storage, access
+from services import outings, storage, access, double_booking
 
 
 def blocks_for(target_date=None, sched: dict = None,
@@ -80,6 +80,8 @@ def _raw_blocks_viewed(target, sched, now, *, viewer=access.HOUSE):
         blocks.append({'kind': 'outing', **o, 'events': lines,
                        'passengers': _union_people(lines)})
 
+    open_records = [r for r in double_booking.visible_records(
+        sched.get('double_bookings', []), list(events.values())) if r['state'] == 'open']
     for ev_id, ev in events.items():
         start = outings._parse((ev or {}).get('start'))
         if not ev or not start or start.date() != target:
@@ -91,7 +93,7 @@ def _raw_blocks_viewed(target, sched, now, *, viewer=access.HOUSE):
             continue
         if ev_id in inside_an_outing:
             continue
-        if ev.get('optional_decision') == 'skip':
+        if ev.get('optional_decision') == 'skip' and not ev.get('not_going'):
             # The family decided not to go; drawing it anyway nags a decision
             # already made (the optional-events arc's own no-daily-ping rule).
             continue
@@ -101,7 +103,10 @@ def _raw_blocks_viewed(target, sched, now, *, viewer=access.HOUSE):
         # Covered beats unassigned (a ride somebody outside has is handled,
         # whatever the solve said before they took it), and a canceled event
         # needs nobody.
-        needs_driver = (not cov and not ev.get('canceled')
+        double_booked = any(double_booking.record_event_id(ev, r) for r in open_records)
+        nobody_going = ev.get('optional_decision') == 'skip' and bool(ev.get('not_going'))
+        gap_explained = double_booking.explains_unassigned(ev_id, sched)
+        needs_driver = (not cov and not ev.get('canceled') and not gap_explained and not nobody_going
                         and ev_id in unassigned)
         conflict = False
         conflict_reason = None
@@ -129,6 +134,10 @@ def _raw_blocks_viewed(target, sched, now, *, viewer=access.HOUSE):
             'covered_by': ((c.get('relation_label') or c.get('name')
                             or 'Outside help') if cov else None),
             'needs_driver': needs_driver,
+            'double_booked': double_booked,
+            'gap_explained': gap_explained,
+            'not_going': nobody_going,
+            'not_going_names': [p['name'] for p in sched.get('passengers', []) if str(p['id']) in (ev.get('not_going') or [])],
             'conflict': conflict,
             'conflict_reason': conflict_reason,
             'color': _event_color(ev, cal_meta),

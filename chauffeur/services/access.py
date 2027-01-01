@@ -308,11 +308,21 @@ def shared_screen_visible(kind, row, viewer):
     return bool(_person(viewer)) and record_visible(kind, row, viewer)
 
 
+def _double_booking_visible(finding, viewer):
+    from services import scope
+    blob = cached_schedule(viewer)
+    if not is_house(viewer):
+        blob = scope.redact_schedule_blob(blob, viewer)
+    return any(r['key'] == finding.get('subject_id') for r in blob.get('double_bookings', []))
+
+
 def finding_visible(finding, viewer):
     """A finding derives its audience from its source record, now (spec §4.8)."""
     if gone('finding', finding) or not finding:
         return False
     kind = finding.get('subject_type')
+    if kind == 'double_booking':
+        return _double_booking_visible(finding, viewer)
     if kind == 'commitment':
         return _commitment_finding_visible(finding, viewer)
     if kind == 'project':
@@ -334,6 +344,8 @@ def finding_view(finding, viewer, *, focus_key=NOT_A_CHANNEL):
     if gone('finding', finding) or not finding:
         return None
     kind = finding.get('subject_type')
+    if kind == 'double_booking':
+        return finding if _double_booking_visible(finding, viewer) else None
     if kind == 'commitment':
         return finding if _commitment_finding_visible(finding, viewer) else None
     if kind == 'project':
@@ -436,6 +448,9 @@ def schedule_view(blob, viewer):
                 continue
             events.append(ev if not pid or visible(pid) else neutral_practice(ev))
         out['events'] = events
+    from services.double_booking import visible_records
+    if 'double_bookings' in out:
+        out['double_bookings'] = visible_records(out['double_bookings'], out.get('events') or [])
     return out
 
 
@@ -534,6 +549,9 @@ def shared_schedule_view(blob, viewer=HOUSE):
                 neutral_ids.add(event.get('id'))
             events.append(event)
         out['events'] = events
+    from services.double_booking import visible_records
+    if 'double_bookings' in out:
+        out['double_bookings'] = visible_records(out['double_bookings'], out.get('events') or [])
     return out
 
 
