@@ -56,6 +56,10 @@ class Event(BaseModel):
     # still drawn; None -> undecided, goes if it fits. Stamped each refresh
     # from storage.optional_decisions (services/optional_events.py).
     optional_decision: Optional[str] = None
+    # Double-booked and settled: passenger ids that are NOT going to this
+    # occurrence because they picked the other event. Stamped each refresh
+    # (services/double_booking.py), never stored on the event's config.
+    not_going: List[str] = Field(default_factory=list)
     trip_id: Optional[str] = None
     poi_id: Optional[str] = None
     # Set by the refresh when every passenger on the event is away on a
